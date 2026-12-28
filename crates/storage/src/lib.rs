@@ -112,6 +112,10 @@ CREATE TABLE IF NOT EXISTS settings (
 
 CREATE INDEX IF NOT EXISTS idx_events_session ON events (session_id, seq);
 CREATE INDEX IF NOT EXISTS idx_usage_agent ON usage (agent, model);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_pairing_codes_expiry ON pairing_codes (expires_at);
 "#;
 
 /// UTC timestamp in a fixed lexicographically-sortable RFC 3339 form.
@@ -246,10 +250,11 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .map_err(|e| StorageError::Invalid(format!("create data dir: {e}")))?;
         }
-        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", path.display()))
-            .map_err(|e| StorageError::Invalid(format!("bad sqlite path: {e}")))?
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
             .foreign_keys(true)
+            .busy_timeout(std::time::Duration::from_secs(5))
             .journal_mode(SqliteJournalMode::Wal);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -523,14 +528,16 @@ impl Store {
     }
 
     pub async fn delete_session(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM events WHERE session_id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         let res = sqlx::query("DELETE FROM sessions WHERE id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 

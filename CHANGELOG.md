@@ -2,6 +2,13 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-28
+
+### Changed
+- SQLite 存储补齐 events/sessions/audit_log/pairing_codes 索引，并设置 5 秒 busy_timeout，改善会话列表、审计与配对查询。
+- `delete_session` 改为事务内同时删除事件与会话，避免半删除状态。
+- SQLite 连接改用 `SqliteConnectOptions::filename(path)`，修复含空格或特殊字符路径的 URL 解析问题。
+
 ## [0.2.0] - 2026-12-28
 
 ### 新增
