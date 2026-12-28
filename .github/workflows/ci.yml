@@ -68,7 +68,7 @@ jobs:
         run: ./scripts/build-web.sh
 
       - name: Upload web dist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agentbridge-web-dist
           path: apps/web/dist/
