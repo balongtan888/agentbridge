@@ -190,7 +190,7 @@ dependencies = [
 name = "agentbridge-security"
 version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ring",
  "thiserror",
 ]
