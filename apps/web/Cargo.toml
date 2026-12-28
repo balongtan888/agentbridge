@@ -1,7 +1,8 @@
 [package]
 name = "agentbridge-web"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+repository = "https://github.com/balongtan888/agentbridge"
 license-file = "../../LICENSE"
 publish = false
 description = "AgentBridge web client — Rust + Leptos (CSR, WebAssembly), mobile-first"

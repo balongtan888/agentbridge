@@ -2,7 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased] - 2026-12-28
+## [0.2.0] - 2026-12-28
+
+### 新增
+
+- Web 客户端 PWA 离线壳：`apps/web/manifest.webmanifest`、`icon.svg`、`sw.js`（预缓存静态壳，导航请求网络优先并回退缓存，`/api/*` 与 `/ws` 永不缓存，带版本化缓存清理），`index.html` 注册 Service Worker，`scripts/build-web.sh` 复制 PWA 资源到 `dist/`。
+- 统一工程化：新增 Issue 模板、PR 模板与 Dependabot 配置（含 `/apps/web`），README 增加 CI / 许可 / Rust 徽章，版本升级到 0.2.0。
 
 ### 变更
 

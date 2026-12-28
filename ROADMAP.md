@@ -47,7 +47,7 @@
 - [~] 断线重连：WebSocket 指数退避自动重连并按 `since_seq` 补齐；待做：手机锁屏/切后台后的生命周期处理、连接状态提示打磨
 - [ ] 消息编辑重发 / 回合重试 / 会话分叉
 - [ ] Web Push / 通知（审批待处理、回合完成提醒）
-- [ ] Web 客户端 PWA 离线壳（Service Worker 缓存静态资源、添加到主屏幕）
+- [x] Web 客户端 PWA 离线壳（`manifest.webmanifest` + Service Worker 缓存静态壳、添加到主屏幕；`/api/*` 与 `/ws` 不缓存）
 - [ ] 多文件差异视图与语法高亮
 - [ ] 原生 iOS / Android 壳（Tauri 2，复用同一套 REST/WS 协议）——也可视为第四阶段的一部分
 

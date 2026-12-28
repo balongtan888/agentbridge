@@ -1,12 +1,16 @@
 # AgentBridge 开源智能体桥接
 
+[![CI](https://github.com/balongtan888/agentbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/balongtan888/agentbridge/actions/workflows/ci.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)](https://www.rust-lang.org/)
+
 一站式把本机或服务器上的 AI Agent（Codex CLI、Claude Code、OpenCode / Gemini / Qwen 等 ACP Agent、自定义 CLI）安全地接到手机浏览器上：浏览器扫码配对后即可新开会话、实时看输出、审批工具调用、中断任务、浏览文件与 Git Diff。服务端、Web 客户端、Relay、测试**全部使用 Rust 实现**。
 
 > 自托管 · 多 Agent · 多设备 · 设备级认证 · 可离线内网使用
 
 ---
 
-## 功能总览（v0.1.0 已实现）
+## 功能总览（v0.2.0 已实现）
 
 - **Agent Adapter 统一接口**（`crates/agent-adapter`）：探测、打开会话、流式事件、审批、打断、恢复、关闭。
 - **内置适配器**（`adapters/`）：
@@ -22,6 +26,7 @@
 - **模型供应商管理**（与 Agent CLI 账号**严格分离**）：OpenAI 兼容 / Anthropic / OpenRouter / DeepSeek / 自定义，API Key 使用 AES-256-GCM + 主密钥加密落库，只回显 `前4…后4` 脱敏提示；支持连通性测试、拉取模型列表。
 - **观测**：Token 用量汇总（`/api/v1/usage`）、安全审计日志（`/api/v1/audit`）、限流（令牌桶）。
 - **Web 手机客户端**（`apps/web`，Rust + Leptos 0.8 CSR / WebAssembly）：响应式单页应用，手机浏览器即用，无需安装任何 App。
+- **PWA 离线壳**（`manifest.webmanifest` + `sw.js`）：可添加到主屏幕独立窗口打开；Service Worker 预缓存静态壳并按网络优先回退缓存，`/api/*` 与 `/ws` 永不缓存。
 - **Relay**（`relay/`）：可独立部署的房间式 WebSocket 中转（每房间 1 host + 最多 16 client，逐帧透传不解析，可选共享 token），面向双方都在 NAT 后时的中继方案。
 - **CLI**：`agentbridge-server serve | pair-code | doctor | version`，`agentbridge-relay`。
 
