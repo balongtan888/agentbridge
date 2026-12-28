@@ -1,0 +1,17 @@
+[package]
+name = "agentbridge-device"
+description = "Device pairing, identity and authorization (Device Manager)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentbridge-security = { workspace = true }
+agentbridge-storage = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+[dev-dependencies]
+tokio = { workspace = true }

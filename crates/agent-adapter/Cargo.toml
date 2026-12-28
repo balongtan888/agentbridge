@@ -1,0 +1,18 @@
+[package]
+name = "agentbridge-agent-adapter"
+description = "Agent Adapter trait, registry and JSON-RPC stdio plumbing shared by all adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentbridge-protocol = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

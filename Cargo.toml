@@ -1,0 +1,89 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/security",
+    "crates/storage",
+    "crates/device",
+    "crates/agent-adapter",
+    "crates/session",
+    "crates/model-gateway",
+    "crates/transport",
+    "crates/core",
+    "crates/api",
+    "adapters/codex",
+    "adapters/claude",
+    "adapters/acp",
+    "adapters/custom",
+    "apps/server",
+    "relay",
+    "tests",
+]
+# The web client is a wasm32-only crate (Leptos CSR) built by scripts/build-web.sh.
+exclude = ["apps/web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["AgentBridge Contributors"]
+repository = "https://github.com/agentbridge/agentbridge"
+rust-version = "1.85"
+
+[workspace.dependencies]
+agentbridge-protocol = { path = "crates/protocol" }
+agentbridge-security = { path = "crates/security" }
+agentbridge-storage = { path = "crates/storage" }
+agentbridge-device = { path = "crates/device" }
+agentbridge-agent-adapter = { path = "crates/agent-adapter" }
+agentbridge-session = { path = "crates/session" }
+agentbridge-model-gateway = { path = "crates/model-gateway" }
+agentbridge-transport = { path = "crates/transport" }
+agentbridge-core = { path = "crates/core" }
+agentbridge-api = { path = "crates/api" }
+agentbridge-adapter-codex = { path = "adapters/codex" }
+agentbridge-adapter-claude = { path = "adapters/claude" }
+agentbridge-adapter-acp = { path = "adapters/acp" }
+agentbridge-adapter-custom = { path = "adapters/custom" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+futures-util = "0.3"
+http = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "process",
+    "signal",
+    "net",
+    "time",
+    "io-util",
+    "sync",
+    "fs",
+] }
+tokio-tungstenite = "0.29"
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+tempfile = "3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = "debuginfo"
+
+# Keep debug builds fast to compile in CI and on small machines.
+[profile.dev]
+debug = "line-tables-only"

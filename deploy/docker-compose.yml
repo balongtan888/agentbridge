@@ -1,0 +1,52 @@
+# 用法（在仓库根目录）：
+#   ./scripts/build-web.sh
+#   AGENTBRIDGE_RELAY_TOKEN=$(openssl rand -hex 24) docker compose -f deploy/docker-compose.yml up -d --build
+#
+# 默认只把端口映射到宿主机 127.0.0.1，请在前面加 TLS 反向代理（deploy/Caddyfile 或 deploy/nginx-agentbridge.conf）。
+services:
+  agentbridge:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: agentbridge:0.1.0
+    container_name: agentbridge
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8642:8642"
+    environment:
+      AGENTBRIDGE_DATA_DIR: /data
+      AGENTBRIDGE_WORKSPACE_ROOTS: /workspace
+      # 如需对外通告的配对链接地址（反向代理后的 HTTPS 域名），取消注释：
+      # AGENTBRIDGE_PUBLIC_URL: https://agent.example.com
+      RUST_LOG: agentbridge=info,warn
+    volumes:
+      - agentbridge-data:/data
+      # 把本机代码目录挂进容器作为工作区（按需改成你的项目路径）
+      - ${AGENTBRIDGE_WORKSPACE:-../workspace}:/workspace
+    command:
+      - serve
+      - --bind
+      - 0.0.0.0:8642
+      - --web-dir
+      - /usr/local/share/agentbridge/web
+      - --data-dir
+      - /data
+      - --workspace
+      - /workspace
+
+  relay:
+    image: agentbridge:0.1.0
+    depends_on:
+      - agentbridge
+    container_name: agentbridge-relay
+    restart: unless-stopped
+    entrypoint: ["agentbridge-relay"]
+    command: ["--bind", "0.0.0.0:8787"]
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      AGENTBRIDGE_RELAY_BIND: 0.0.0.0:8787
+      AGENTBRIDGE_RELAY_TOKEN: ${AGENTBRIDGE_RELAY_TOKEN:-change-me-to-a-long-random-token}
+
+volumes:
+  agentbridge-data:

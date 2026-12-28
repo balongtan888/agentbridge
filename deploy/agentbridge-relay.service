@@ -1,0 +1,24 @@
+[Unit]
+Description=AgentBridge Relay — content-blind WebSocket rendezvous
+Documentation=https://github.com/agentbridge/agentbridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agentbridge
+Group=agentbridge
+# 可选：用 `openssl rand -hex 24` 生成共享 token 填进来
+Environment=AGENTBRIDGE_RELAY_BIND=0.0.0.0:8787
+Environment=AGENTBRIDGE_RELAY_TOKEN=change-me-to-a-long-random-token
+ExecStart=/home/agentbridge/agentbridge/bin/agentbridge-relay --bind 0.0.0.0:8787
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

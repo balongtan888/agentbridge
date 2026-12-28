@@ -1,0 +1,32 @@
+[package]
+name = "agentbridge-core"
+description = "Core runtime — config, workspace guard, storage/security wiring, adapters registry, session manager, model gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentbridge-adapter-acp = { workspace = true }
+agentbridge-adapter-claude = { workspace = true }
+agentbridge-adapter-codex = { workspace = true }
+agentbridge-adapter-custom = { workspace = true }
+agentbridge-agent-adapter = { workspace = true }
+agentbridge-device = { workspace = true }
+agentbridge-model-gateway = { workspace = true }
+agentbridge-protocol = { workspace = true }
+agentbridge-security = { workspace = true }
+agentbridge-session = { workspace = true }
+agentbridge-storage = { workspace = true }
+qrcode = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

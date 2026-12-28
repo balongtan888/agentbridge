@@ -1,0 +1,23 @@
+# AgentBridge 反向代理示例（Caddy 自动申请 Let's Encrypt 证书）。
+# 把 agent.example.com 换成你的域名，并把 AgentBridge 启动为：
+#   agentbridge-server serve --bind 127.0.0.1:8642 --public-url https://agent.example.com ...
+agent.example.com {
+    encode zstd gzip
+
+    # /ws 为 WebSocket 升级；flush_interval -1 关闭响应缓冲，保证实时事件立即下发
+    reverse_proxy 127.0.0.1:8642 {
+        flush_interval -1
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+}
+
+# 可选：Relay（独立端口/子域名）
+# relay.example.com {
+#     reverse_proxy 127.0.0.1:8787
+# }

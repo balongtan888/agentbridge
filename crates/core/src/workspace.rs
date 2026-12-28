@@ -1,0 +1,414 @@
+//! Workspace guard: confines all file and git access to configured workspace roots.
+//!
+//! Every path received from a client is resolved (lexically normalized and
+//! canonicalized, following symlinks) and must lie inside one of the registered
+//! roots. This blocks `..` traversal, absolute-path escapes and symlink escapes.
+
+use std::path::{Component, Path, PathBuf};
+
+use agentbridge_protocol::{FileContent, FileEntry, FileListing, GitDiffView, GitStatusEntry};
+use tokio::process::Command;
+
+use crate::CoreError;
+
+pub const MAX_DIFF_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct WorkspaceGuard {
+    roots: Vec<PathBuf>,
+}
+
+impl WorkspaceGuard {
+    pub fn new(roots: Vec<PathBuf>) -> Result<Self, CoreError> {
+        if roots.is_empty() {
+            return Err(CoreError::Workspace("no workspace roots configured".into()));
+        }
+        let mut canonical = Vec::new();
+        for root in roots {
+            let c = std::fs::canonicalize(&root).map_err(|e| {
+                CoreError::Workspace(format!(
+                    "workspace root {} is not accessible: {e}",
+                    root.display()
+                ))
+            })?;
+            if !c.is_dir() {
+                return Err(CoreError::Workspace(format!(
+                    "workspace root {} is not a directory",
+                    root.display()
+                )));
+            }
+            if !canonical.contains(&c) {
+                canonical.push(c);
+            }
+        }
+        Ok(Self { roots: canonical })
+    }
+
+    pub fn roots(&self) -> Vec<String> {
+        self.roots
+            .iter()
+            .map(|r| r.to_string_lossy().to_string())
+            .collect()
+    }
+
+    pub fn root_paths(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// Resolve a client-supplied path (absolute, or relative to `base`) and ensure
+    /// it stays inside a workspace root. Returns the canonical path.
+    pub fn resolve(&self, path: &str, base: Option<&str>) -> Result<PathBuf, CoreError> {
+        let trimmed = path.trim();
+        let raw = if trimmed.is_empty() || trimmed == "." {
+            base.map(PathBuf::from).unwrap_or_else(|| self.roots[0].clone())
+        } else {
+            let p = PathBuf::from(trimmed);
+            if p.is_absolute() {
+                p
+            } else if let Some(b) = base {
+                PathBuf::from(b).join(p)
+            } else {
+                self.roots[0].join(p)
+            }
+        };
+        let normalized = lexical_normalize(&raw);
+
+        // Canonicalize the deepest existing ancestor so symlinks cannot be used to escape.
+        let mut existing = normalized.as_path();
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if existing.exists() {
+                break;
+            }
+            match (existing.file_name(), existing.parent()) {
+                (Some(name), Some(parent)) => {
+                    suffix.push(name.to_os_string());
+                    existing = parent;
+                }
+                _ => break,
+            }
+        }
+        let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+        for part in suffix.into_iter().rev() {
+            resolved.push(part);
+        }
+
+        if self.is_within_roots(&resolved) {
+            Ok(resolved)
+        } else {
+            Err(CoreError::Forbidden(format!(
+                "path `{}` is outside the configured workspace roots",
+                path
+            )))
+        }
+    }
+
+    fn is_within_roots(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
+    }
+
+    /// Path relative to `base_dir` (or absolute when outside it), for display.
+    pub fn display_path(base_dir: &Path, target: &Path) -> String {
+        target
+            .strip_prefix(base_dir)
+            .map(|p| {
+                let s = p.to_string_lossy().to_string();
+                if s.is_empty() {
+                    ".".into()
+                } else {
+                    s
+                }
+            })
+            .unwrap_or_else(|_| target.to_string_lossy().to_string())
+    }
+
+    pub async fn list_dir(&self, path: &str, base: Option<&str>) -> Result<FileListing, CoreError> {
+        let target = self.resolve(path, base)?;
+        let base_dir = match base {
+            Some(b) => self.resolve(b, None)?,
+            None => self.roots[0].clone(),
+        };
+        let meta = tokio::fs::metadata(&target)
+            .await
+            .map_err(|e| CoreError::NotFound(format!("{}: {e}", target.display())))?;
+        if !meta.is_dir() {
+            return Err(CoreError::InvalidInput(format!("`{}` is not a directory", path)));
+        }
+        let mut rd = tokio::fs::read_dir(&target)
+            .await
+            .map_err(|e| CoreError::Workspace(format!("cannot read directory: {e}")))?;
+        let mut entries = Vec::new();
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            let full = entry.path();
+            // Follow symlinks for metadata, but never expose entries that resolve outside the roots.
+            let meta = match tokio::fs::metadata(&full).await {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.is_dir()
+                && !self.is_within_roots(&std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone()))
+            {
+                continue;
+            }
+            entries.push(FileEntry {
+                name,
+                path: Self::display_path(&base_dir, &full),
+                is_dir: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(FileListing {
+            path: Self::display_path(&base_dir, &target),
+            entries,
+        })
+    }
+
+    /// Read a text file (capped at `max_bytes`). Binary files are rejected.
+    pub async fn read_file(
+        &self,
+        path: &str,
+        base: Option<&str>,
+        max_bytes: usize,
+    ) -> Result<FileContent, CoreError> {
+        let target = self.resolve(path, base)?;
+        let base_dir = match base {
+            Some(b) => self.resolve(b, None)?,
+            None => self.roots[0].clone(),
+        };
+        let meta = tokio::fs::metadata(&target)
+            .await
+            .map_err(|e| CoreError::NotFound(format!("{}: {e}", target.display())))?;
+        if meta.is_dir() {
+            return Err(CoreError::InvalidInput("path is a directory".into()));
+        }
+        let size = meta.len();
+        let rel = Self::display_path(&base_dir, &target);
+        let data = tokio::fs::read(&target)
+            .await
+            .map_err(|e| CoreError::Workspace(format!("cannot read file: {e}")))?;
+        let truncated = data.len() > max_bytes;
+        let slice = if truncated { &data[..max_bytes] } else { &data[..] };
+        let content = if truncated {
+            String::from_utf8_lossy(slice).to_string()
+        } else {
+            match String::from_utf8(slice.to_vec()) {
+                Ok(s) if !s.contains('\u{0}') => s,
+                _ => {
+                    return Err(CoreError::InvalidInput(
+                        "binary file cannot be displayed as text".into(),
+                    ))
+                }
+            }
+        };
+        Ok(FileContent {
+            path: rel,
+            size,
+            truncated,
+            content,
+        })
+    }
+
+    /// Collect git branch, porcelain status and working-tree diff for a repository directory.
+    pub async fn git_overview(&self, dir: &str) -> Result<GitDiffView, CoreError> {
+        let target = self.resolve(dir, None)?;
+        if !target.is_dir() {
+            return Err(CoreError::InvalidInput(
+                "session working directory is not a directory".into(),
+            ));
+        }
+        let inside = run_git(&target, &["rev-parse", "--is-inside-work-tree"]).await;
+        let is_repo = matches!(&inside, Some(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true");
+        if !is_repo {
+            return Ok(GitDiffView {
+                branch: None,
+                status: vec![],
+                diff: String::new(),
+                truncated: false,
+            });
+        }
+
+        let branch = run_git(&target, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let status = run_git(&target, &["status", "--porcelain=v1"])
+            .await
+            .filter(|o| o.status.success())
+            .map(|o| parse_porcelain(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default();
+
+        // Unstaged + staged diff against HEAD when possible, otherwise both diffs separately.
+        let mut diff = String::new();
+        let has_head = run_git(&target, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if has_head {
+            if let Some(out) = run_git(
+                &target,
+                &["diff", "--no-color", "--no-ext-diff", "--unified=3", "HEAD"],
+            )
+            .await
+            {
+                diff.push_str(&String::from_utf8_lossy(&out.stdout));
+            }
+        } else {
+            for args in [
+                vec!["diff", "--no-color", "--no-ext-diff", "--unified=3", "--cached"],
+                vec!["diff", "--no-color", "--no-ext-diff", "--unified=3"],
+            ] {
+                if let Some(out) = run_git(&target, &args).await {
+                    diff.push_str(&String::from_utf8_lossy(&out.stdout));
+                }
+            }
+        }
+
+        let truncated = diff.len() > MAX_DIFF_BYTES;
+        if truncated {
+            let mut cut = MAX_DIFF_BYTES;
+            while cut > 0 && !diff.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            diff.truncate(cut);
+        }
+        Ok(GitDiffView {
+            branch,
+            status,
+            diff,
+            truncated,
+        })
+    }
+}
+
+async fn run_git(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await {
+        Ok(Ok(out)) => Some(out),
+        _ => None,
+    }
+}
+
+fn parse_porcelain(text: &str) -> Vec<GitStatusEntry> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let status = line[..2].trim().to_string();
+        let mut path = line[3..].to_string();
+        if let Some((_, new_path)) = path.rsplit_once(" -> ") {
+            path = new_path.to_string();
+        }
+        let path = path.trim_matches('"').to_string();
+        out.push(GitStatusEntry { status, path });
+    }
+    out
+}
+
+/// Lexically normalize `.` and `..` without touching the filesystem.
+pub fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ab-ws-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn rejects_traversal_and_absolute_escape() {
+        let root = temp_root("guard");
+        let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
+        assert!(guard.resolve("sub/../file.txt", None).is_ok());
+        assert!(guard.resolve("../../etc/passwd", None).is_err());
+        assert!(guard.resolve("/etc/passwd", None).is_err());
+        assert!(guard.resolve(&root.to_string_lossy(), None).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escape() {
+        let root = temp_root("symlink");
+        let outside = temp_root("outside");
+        std::fs::write(outside.join("secret.txt"), "top secret").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
+        assert!(guard.resolve("link/secret.txt", None).is_err());
+        assert!(guard.resolve("link", None).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[tokio::test]
+    async fn list_and_read_files() {
+        let root = temp_root("io");
+        let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("readme.md"), "hello").unwrap();
+        std::fs::write(root.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
+
+        let listing = guard.list_dir(".", None).await.unwrap();
+        assert_eq!(listing.path, ".");
+        assert_eq!(listing.entries[0].name, "src");
+        assert!(listing.entries[0].is_dir);
+        assert!(listing
+            .entries
+            .iter()
+            .any(|e| e.name == "readme.md" && e.size == 5));
+
+        let sub = guard.list_dir("src", None).await.unwrap();
+        assert_eq!(sub.entries.len(), 1);
+        assert_eq!(sub.entries[0].path, "src/main.rs");
+
+        let file = guard.read_file("src/main.rs", None, 1024).await.unwrap();
+        assert_eq!(file.content, "fn main() {}\n");
+        assert!(!file.truncated);
+
+        let truncated = guard.read_file("src/main.rs", None, 4).await.unwrap();
+        assert!(truncated.truncated);
+        assert_eq!(truncated.size, 13);
+
+        assert!(guard.read_file("bin.dat", None, 1024).await.is_err());
+        assert!(guard.list_dir("src/main.rs", None).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

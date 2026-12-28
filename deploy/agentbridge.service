@@ -1,0 +1,40 @@
+[Unit]
+Description=AgentBridge — self-hosted AI agent access & remote control daemon
+Documentation=https://github.com/agentbridge/agentbridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按你的实际用户与路径修改（必须与登录过 Agent CLI 的用户一致；若用户名不是 agentbridge，请同步替换 /home/agentbridge）
+User=agentbridge
+Group=agentbridge
+WorkingDirectory=/home/agentbridge/agentbridge
+ExecStart=/home/agentbridge/agentbridge/bin/agentbridge-server serve \
+    --bind 127.0.0.1:8642 \
+    --web-dir /home/agentbridge/agentbridge/web \
+    --data-dir /home/agentbridge/agentbridge/data \
+    --workspace /home/agentbridge/projects \
+    --public-url http://127.0.0.1:8642
+Restart=on-failure
+RestartSec=3
+# 让 Agent CLI 子进程（codex / claude / opencode 等）的可执行文件目录在 PATH 里
+Environment=PATH=/home/agentbridge/.local/bin:/home/agentbridge/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=RUST_LOG=agentbridge=info,warn
+
+# --- 基础加固 ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# 数据目录与工作区需要可写（ProtectHome=read-only 下显式放开）
+ReadWritePaths=/home/agentbridge/agentbridge/data /home/agentbridge/projects
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# 会话子进程需要访问网络（模型 API）与创建文件，故不启用 PrivateNetwork / MemoryDenyWriteExecute
+
+[Install]
+WantedBy=default.target

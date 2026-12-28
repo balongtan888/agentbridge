@@ -1,0 +1,36 @@
+# 更新日志
+
+本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [0.1.0] - 2026-12-27
+
+首个公开版本：规格书「第一阶段：核心可运行版本」+ 第二阶段大部分能力。
+
+### 新增
+
+- **Rust Workspace**：17 个成员 crate（`protocol`、`security`、`storage`、`device`、`agent-adapter`、`session`、`model-gateway`、`transport`、`core`、`api`、4 个适配器 crate、`apps/server`、`relay`、`tests`）+ 独立的 `apps/web`（Leptos WASM）crate。
+- **agentbridge-server**：`serve` / `pair-code` / `doctor` / `version` 子命令；配置 `config.json` + 环境变量 + CLI 参数；SQLite 自动迁移；启动时恢复（stale 会话标记为 stopped）。
+- **REST API**：健康检查、server info、配对；设备列表/撤销/生成配对码；Agent 探测；项目 CRUD；会话 CRUD/停止/打断/发消息/审批/事件增量/diff/文件浏览与读取；模型供应商 CRUD/连通测试/模型列表；用量汇总；审计日志。统一错误格式 `{"error":{"code","message"}}`。
+- **WebSocket 协议**：`hello / response / event / session_updated / pong / error`；`ping`、`session.subscribe`（快照 + `since_seq` 回放）、`session.unsubscribe`、`session.send`、`session.interrupt`、`session.stop`、`approval.respond`；事件 `seq` 会话内单调递增；多设备同时订阅同一会话收到相同有序流。
+- **Agent 适配器**：
+  - `codex`：`codex app-server --listen stdio://`（thread/start、thread/resume、turn/start、turn/interrupt、命令/文件变更审批、token 用量、计划、文件变更）。
+  - `claude-code`：`claude -p --verbose --output-format stream-json --input-format stream-json`（`--resume`、流式文本/思考、工具调用/结果、`can_use_tool` → `control_response` 审批、interrupt 控制请求）。
+  - `acp:*`：ACP 通用客户端（`acp:opencode`、`acp:gemini`、`acp:qwen`）；`initialize` / `session/new` / `session/load` / `session/prompt` / `session/cancel` / `session/request_permission` / `session/update` 全映射。
+  - `custom:<name>`：shell 命令模板 + stdout JSON 迷你协议，可包装任意 CLI Agent；支持 `{prompt}` / `{cwd}` / `{resume_id}` 占位符与环境变量。
+  - `StdioRpc`：JSON-RPC 2.0 stdio 客户端（请求超时、服务端请求回调、子进程退出 `closed` 快速失败、stderr 尾部日志）。
+- **会话引擎**：状态机 `starting → idle → running ⇄ waiting_approval → stopped/error`；事件日志落库；审批决定写回 Agent；崩溃后按 `external_id` 恢复（resume）；子进程退出广播 `Notice` + `Stopped`。
+- **安全**：一次性配对码（`XXXX-XXXX`、10 分钟、单次消费、哈希存储）+ 终端 ASCII 二维码；设备 Token 只存 SHA-256；AES-256-GCM 加密供应商 API Key（`master.key` 0600）；工作区沙箱（canonicalize 校验，防符号链接/`..` 穿越）；令牌桶限流（429 + `Retry-After`）；审计日志。
+- **Web 手机客户端**（Rust + Leptos 0.8 CSR / WASM）：配对、会话列表、新建会话、会话详情（实时时间线、审批按钮、停止/打断、Diff 面板）、设备管理（生成配对码/撤销）、模型供应商、用量；WS 断线自动指数退避重连（1s → 15s 上限，±25% 抖动）并按 `seq` 去重补齐。
+- **Relay**：独立的无状态 WebSocket 房间转发服务（`/ws?room=&role=host|client[&token=]`，1 host + ≤16 clients，1 MiB 帧上限，`/health` 统计），可控 token 鉴权。
+- **测试**：各 crate 单元测试 + 6 个集成测试文件（WS 协议、Codex/Claude/ACP/Custom 端到端、REST、崩溃恢复 resume、真实 CLI 握手冒烟）+ Python 假 Agent fixtures。
+- **文档与工程化**：README、ARCHITECTURE、API、ADAPTERS、DEVELOPMENT、DEPLOYMENT、SECURITY、ROADMAP、CHANGELOG、CONTRIBUTING、CODE_OF_CONDUCT、THIRD_PARTY_DEPENDENCIES、ACCEPTANCE；GitHub Actions CI 与多平台 Release 工作流；systemd / Docker / Caddy / nginx 部署示例；curl / Python 示例脚本。
+
+### 已知限制
+
+- 服务端不内置 TLS，远程访问需反向代理；CORS 为 `Any`。
+- Relay 为独立服务，服务端与 Web 客户端尚未内置自动加入 Relay 房间的桥接；无应用层端到端加密。
+- 模型网关目前只做供应商管理与模型探测，尚未代理转发模型请求。
+- `acp:gemini` / `acp:qwen` 未在真实安装的 CLI 上验证。
+- 真实模型回合依赖各 Agent CLI 自身登录态；`real_cli` 测试默认只验证协议握手。
+
+[0.1.0]: https://github.com/agentbridge/agentbridge/releases/tag/v0.1.0

@@ -1,0 +1,20 @@
+{
+  "bind": "127.0.0.1:8642",
+  "public_url": null,
+  "relay_url": null,
+  "workspace_roots": ["~/projects"],
+  "pairing_ttl_secs": 600,
+  "rate_limit": true,
+  "codex_bin": "codex",
+  "claude_bin": "claude",
+  "opencode_bin": "opencode",
+  "gemini_bin": "gemini",
+  "qwen_bin": "qwen",
+  "custom_agents": [
+    {
+      "name": "echo",
+      "template": "python3 /absolute/path/to/agentbridge/examples/custom-agent/echo_agent.py {prompt}"
+    }
+  ],
+  "max_file_bytes": 524288
+}

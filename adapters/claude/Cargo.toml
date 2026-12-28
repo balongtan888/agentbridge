@@ -1,0 +1,17 @@
+[package]
+name = "agentbridge-adapter-claude"
+description = "Anthropic Claude Code adapter — drives the official `claude` CLI in stream-json mode over stdio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentbridge-agent-adapter = { workspace = true }
+agentbridge-protocol = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

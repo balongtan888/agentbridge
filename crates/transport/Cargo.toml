@@ -1,0 +1,13 @@
+[package]
+name = "agentbridge-transport"
+description = "Transport primitives — WebSocket connection hub, subscriptions, rate limiter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentbridge-protocol = { workspace = true }
+tokio = { workspace = true }
