@@ -2,7 +2,7 @@
 name = "agentbridge-web"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "../../LICENSE"
 publish = false
 description = "AgentBridge web client — Rust + Leptos (CSR, WebAssembly), mobile-first"
 

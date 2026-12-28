@@ -25,9 +25,9 @@ exclude = ["apps/web"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 authors = ["AgentBridge Contributors"]
-repository = "https://github.com/agentbridge/agentbridge"
+repository = "https://github.com/balongtan888/agentbridge"
 rust-version = "1.85"
 
 [workspace.dependencies]

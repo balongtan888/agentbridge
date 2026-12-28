@@ -2,6 +2,13 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased] - 2026-12-28
+
+### 变更
+
+- 许可协议由 MIT 改为 **MIT + NO CLAUDE License（MITNC-1.0）**（`LicenseRef-MITNC-1.0`）：源码可用协议，非 OSI 标准开源、非 Non-Commercial，明确排除 Anthropic / Claude 及相关主体。`Cargo.toml` 改为 `license-file = "LICENSE"`。
+- `Cargo.toml` 仓库地址修正为 `https://github.com/balongtan888/agentbridge`。
+
 ## [0.1.0] - 2026-12-27
 
 首个公开版本：规格书「第一阶段：核心可运行版本」+ 第二阶段大部分能力。

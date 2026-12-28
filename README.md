@@ -187,7 +187,7 @@ cargo test --workspace --no-fail-fast
 
 ## 开源与致谢
 
-- 许可证：[MIT](LICENSE)
+- 许可证：[MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)（源码可用协议，非 OSI 标准开源，非 Non-Commercial；明确排除 Anthropic / Claude 及相关主体）
 - 参与贡献：[CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - 第一阶段验收记录：[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)
 - 第三方依赖与许可证核查：[THIRD_PARTY_DEPENDENCIES.md](THIRD_PARTY_DEPENDENCIES.md)

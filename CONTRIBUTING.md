@@ -74,4 +74,4 @@ cargo test --workspace
 
 ## 许可证
 
-向本项目提交的贡献将按 MIT 许可证发布（见 `LICENSE`）。提交 PR 即表示你同意你的贡献以 MIT 许可授权。
+向本项目提交的贡献将按 MIT + NO CLAUDE License（MITNC-1.0）发布（见 `LICENSE`）。提交 PR 即表示你同意你的贡献以 MITNC-1.0 许可授权（源码可用协议，明确排除 Anthropic / Claude 及相关主体）。
