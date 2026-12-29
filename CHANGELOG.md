@@ -2,6 +2,14 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-29
+
+### Changed
+- SQLite 连接设置 `synchronous=NORMAL`（WAL 模式下减少 fsync 开销）；内存库补齐 foreign_keys/busy_timeout/synchronous 设置，与文件库行为一致。
+
+### Fixed
+- `delete_project` 在事务内先把引用该项目的会话 `project_id` 置空再删除项目，避免悬空引用。
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

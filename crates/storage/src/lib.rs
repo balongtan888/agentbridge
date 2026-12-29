@@ -7,7 +7,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use agentbridge_protocol::*;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 
 #[derive(Debug, thiserror::Error)]
@@ -255,7 +255,8 @@ impl Store {
             .create_if_missing(true)
             .foreign_keys(true)
             .busy_timeout(std::time::Duration::from_secs(5))
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect_with(opts)
@@ -268,7 +269,10 @@ impl Store {
     pub async fn open_in_memory() -> Result<Self> {
         let opts = SqliteConnectOptions::from_str("sqlite::memory:")
             .map_err(|e| StorageError::Invalid(e.to_string()))?
-            .journal_mode(SqliteJournalMode::Memory);
+            .foreign_keys(true)
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .journal_mode(SqliteJournalMode::Memory)
+            .synchronous(SqliteSynchronous::Normal);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(opts)
@@ -440,10 +444,18 @@ impl Store {
     }
 
     pub async fn delete_project(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        // Sessions referencing the deleted project become unassigned rather
+        // than keeping a dangling project_id.
+        sqlx::query("UPDATE sessions SET project_id = NULL WHERE project_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         let res = sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -884,6 +896,47 @@ mod tests {
         assert_eq!(store.list_sessions().await.unwrap().len(), 1);
         assert!(store.delete_session("s1").await.unwrap());
         assert!(store.list_events("s1", 0, 100).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_project_unassigns_sessions_and_pragmas_are_set() {
+        let store = Store::open_in_memory().await.unwrap();
+        let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(fk, 1);
+        assert_eq!(sync, 1, "synchronous=NORMAL");
+        let project = Project {
+            id: "proj1".into(),
+            name: "demo".into(),
+            path: "/tmp/demo".into(),
+            created_at: now_iso(),
+        };
+        store.insert_project(&project).await.unwrap();
+        let s = SessionRow {
+            id: "s-proj".into(),
+            title: "t".into(),
+            agent: "codex".into(),
+            agent_name: "Codex".into(),
+            cwd: "/tmp".into(),
+            project_id: Some("proj1".into()),
+            model: None,
+            status: SessionStatus::Idle,
+            external_id: None,
+            last_seq: 0,
+            error: None,
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        store.insert_session(&s).await.unwrap();
+        assert!(store.delete_project("proj1").await.unwrap());
+        let loaded = store.get_session("s-proj").await.unwrap().unwrap();
+        assert_eq!(loaded.project_id, None);
     }
 
     #[tokio::test]
