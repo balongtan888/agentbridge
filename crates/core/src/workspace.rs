@@ -13,6 +13,15 @@ use tokio::process::Command;
 use crate::CoreError;
 
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
+const GIT_CAPTURE_LIMIT: usize = 4 * 1024 * 1024;
+const GIT_META_LIMIT: usize = 64 * 1024;
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+struct CappedOutput {
+    success: bool,
+    bytes: Vec<u8>,
+    truncated: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkspaceGuard {
@@ -227,8 +236,8 @@ impl WorkspaceGuard {
                 "session working directory is not a directory".into(),
             ));
         }
-        let inside = run_git(&target, &["rev-parse", "--is-inside-work-tree"]).await;
-        let is_repo = matches!(&inside, Some(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true");
+        let inside = run_git_capped(&target, &["rev-parse", "--is-inside-work-tree"], GIT_META_LIMIT).await;
+        let is_repo = matches!(&inside, Some(out) if out.success && String::from_utf8_lossy(&out.bytes).trim() == "true");
         if !is_repo {
             return Ok(GitDiffView {
                 branch: None,
@@ -238,51 +247,93 @@ impl WorkspaceGuard {
             });
         }
 
-        let branch = run_git(&target, &["rev-parse", "--abbrev-ref", "HEAD"])
+        let branch = run_git_capped(&target, &["rev-parse", "--abbrev-ref", "HEAD"], GIT_META_LIMIT)
             .await
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|o| o.success)
+            .map(|o| String::from_utf8_lossy(&o.bytes).trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let status = run_git(&target, &["status", "--porcelain=v1", "-z"])
-            .await
-            .filter(|o| o.status.success())
-            .map(|o| parse_porcelain_z(&o.stdout))
-            .unwrap_or_default();
+        let status = match run_git_capped(
+            &target,
+            &["status", "--porcelain=v1", "-z"],
+            GIT_CAPTURE_LIMIT,
+        )
+        .await
+        {
+            Some(out) if out.success || out.truncated => {
+                // On truncation keep only NUL-terminated records so a partial
+                // path is never reported as a real file status.
+                let raw = if out.truncated {
+                    let end = out
+                        .bytes
+                        .iter()
+                        .rposition(|b| *b == 0)
+                        .map(|p| p + 1)
+                        .unwrap_or(0);
+                    &out.bytes[..end]
+                } else {
+                    out.bytes.as_slice()
+                };
+                parse_porcelain_z(raw)
+            }
+            _ => Vec::new(),
+        };
 
         // Unstaged + staged diff against HEAD when possible, otherwise both diffs separately.
-        let mut diff = String::new();
-        let has_head = run_git(&target, &["rev-parse", "--verify", "HEAD"])
+        let has_head = run_git_capped(&target, &["rev-parse", "--verify", "HEAD"], GIT_META_LIMIT)
             .await
-            .map(|o| o.status.success())
+            .map(|o| o.success)
             .unwrap_or(false);
-        if has_head {
-            if let Some(out) = run_git(
-                &target,
-                &["diff", "--no-color", "--no-ext-diff", "--unified=3", "HEAD"],
-            )
-            .await
-            {
-                diff.push_str(&String::from_utf8_lossy(&out.stdout));
-            }
+        let diff_arg_sets: Vec<Vec<&str>> = if has_head {
+            vec![vec![
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--unified=3",
+                "HEAD",
+            ]]
         } else {
-            for args in [
-                vec!["diff", "--no-color", "--no-ext-diff", "--unified=3", "--cached"],
+            vec![
+                vec![
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--unified=3",
+                    "--cached",
+                ],
                 vec!["diff", "--no-color", "--no-ext-diff", "--unified=3"],
-            ] {
-                if let Some(out) = run_git(&target, &args).await {
-                    diff.push_str(&String::from_utf8_lossy(&out.stdout));
+            ]
+        };
+        let mut diff_bytes: Vec<u8> = Vec::new();
+        let mut diff_truncated = false;
+        for args in &diff_arg_sets {
+            if diff_truncated {
+                break;
+            }
+            let remaining = MAX_DIFF_BYTES.saturating_sub(diff_bytes.len());
+            // Read one byte past the remaining budget so exact-fit output is
+            // distinguishable from output that was actually cut off.
+            let limit = remaining.saturating_add(1);
+            if let Some(out) = run_git_capped(&target, args, limit).await {
+                if out.bytes.len() > remaining || out.truncated {
+                    diff_truncated = true;
                 }
+                let take = out.bytes.len().min(remaining);
+                diff_bytes.extend_from_slice(&out.bytes[..take]);
             }
         }
-
-        let truncated = diff.len() > MAX_DIFF_BYTES;
-        if truncated {
+        let mut truncated = diff_truncated;
+        let mut diff = String::from_utf8_lossy(&diff_bytes).into_owned();
+        if diff.len() > MAX_DIFF_BYTES {
+            truncated = true;
             let mut cut = MAX_DIFF_BYTES;
             while cut > 0 && !diff.is_char_boundary(cut) {
                 cut -= 1;
             }
             diff.truncate(cut);
+        } else if truncated && diff.ends_with('\u{fffd}') {
+            // The byte cap may have split a multi-byte UTF-8 code point.
+            diff.pop();
         }
         Ok(GitDiffView {
             branch,
@@ -293,17 +344,59 @@ impl WorkspaceGuard {
     }
 }
 
-async fn run_git(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = Command::new("git");
+async fn run_command_capped(
+    program: &str,
+    args: &[&str],
+    cwd: &Path,
+    limit: usize,
+) -> Option<CappedOutput> {
+    let mut cmd = Command::new(program);
     cmd.current_dir(cwd)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null());
-    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await {
-        Ok(Ok(out)) => Some(out),
-        _ => None,
-    }
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let fut = async move {
+        let mut child = cmd.spawn().ok()?;
+        let mut stdout = child.stdout.take()?;
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let mut truncated = false;
+        loop {
+            let n = stdout.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            let remaining = limit.saturating_sub(bytes.len());
+            if remaining == 0 {
+                truncated = true;
+                break;
+            }
+            if n > remaining {
+                bytes.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        if truncated {
+            let _ = child.kill().await;
+        }
+        let status = child.wait().await.ok()?;
+        Some(CappedOutput {
+            success: !truncated && status.success(),
+            bytes,
+            truncated,
+        })
+    };
+    tokio::time::timeout(GIT_TIMEOUT, fut).await.unwrap_or_default()
+}
+
+async fn run_git_capped(cwd: &Path, args: &[&str], limit: usize) -> Option<CappedOutput> {
+    run_command_capped("git", args, cwd, limit).await
 }
 
 /// Decode a file preview as UTF-8 text. Complete reads must be valid UTF-8;
@@ -411,6 +504,24 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capped_command_kills_runaway_output() {
+        let root = temp_root("cap");
+        let start = std::time::Instant::now();
+        let out = run_command_capped("sh", &["-c", "yes x"], &root, 128)
+            .await
+            .expect("capped command should return");
+        assert!(out.truncated);
+        assert!(!out.success);
+        assert_eq!(out.bytes.len(), 128);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "runaway output must be killed promptly"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

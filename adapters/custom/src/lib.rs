@@ -140,12 +140,44 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
+/// Render one command template in a single pass. Sequential `str::replace`
+/// calls re-scan already-substituted values, so a prompt containing `{cwd}` or
+/// `{resume_id}` would get shell-quoted path values injected inside its quoted
+/// argument (and could break out of the quoting).
+fn render_command_template(template: &str, prompt: &str, cwd: &str, resume_id: &str) -> String {
+    let replacements = [
+        ("{prompt}", shell_quote(prompt)),
+        ("{cwd}", shell_quote(cwd)),
+        ("{resume_id}", shell_quote(resume_id)),
+    ];
+    let mut out = String::with_capacity(template.len() + prompt.len() + cwd.len() + resume_id.len());
+    let mut rest = template;
+    while !rest.is_empty() {
+        let Some(pos) = rest.find('{') else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        if let Some((key, value)) = replacements.iter().find(|(key, _)| tail.starts_with(*key)) {
+            out.push_str(value);
+            rest = &tail[key.len()..];
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out
+}
+
 impl CustomSession {
     fn render_command(&self, prompt: &str, resume_id: &str) -> String {
-        self.template
-            .replace("{prompt}", &shell_quote(prompt))
-            .replace("{cwd}", &shell_quote(&self.cwd.to_string_lossy()))
-            .replace("{resume_id}", &shell_quote(resume_id))
+        render_command_template(
+            &self.template,
+            prompt,
+            &self.cwd.to_string_lossy(),
+            resume_id,
+        )
     }
 }
 
@@ -591,5 +623,28 @@ print(json.dumps({"type": "done", "status": "completed"}), flush=True)
             }
         }
         sess.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn render_command_does_not_expand_placeholders_inside_substituted_values() {
+        let prompt = "print {cwd}, {resume_id}, {prompt} and don't break";
+        let cwd = "/tmp/work {resume_id} {prompt}";
+        let resume_id = "sess-1";
+        let rendered = render_command_template(
+            "agent {prompt} --cwd {cwd} --resume {resume_id}",
+            prompt,
+            cwd,
+            resume_id,
+        );
+        let expected = format!(
+            "agent {} --cwd {} --resume {}",
+            shell_quote(prompt),
+            shell_quote(cwd),
+            shell_quote(resume_id)
+        );
+        assert_eq!(rendered, expected);
+        assert!(rendered.contains("{cwd}"));
+        assert!(rendered.contains("{resume_id}"));
+        assert!(rendered.contains("{prompt}"));
     }
 }
