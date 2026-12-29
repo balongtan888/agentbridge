@@ -209,18 +209,9 @@ impl WorkspaceGuard {
         if truncated {
             data.truncate(max_bytes);
         }
-        let content = if truncated {
-            String::from_utf8_lossy(&data).to_string()
-        } else {
-            match String::from_utf8(data) {
-                Ok(s) if !s.contains('\u{0}') => s,
-                _ => {
-                    return Err(CoreError::InvalidInput(
-                        "binary file cannot be displayed as text".into(),
-                    ))
-                }
-            }
-        };
+        let content = decode_text_prefix(data, truncated).ok_or_else(|| {
+            CoreError::InvalidInput("binary file cannot be displayed as text".into())
+        })?;
         Ok(FileContent {
             path: rel,
             size,
@@ -313,6 +304,27 @@ async fn run_git(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
     match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await {
         Ok(Ok(out)) => Some(out),
         _ => None,
+    }
+}
+
+/// Decode a file preview as UTF-8 text. Complete reads must be valid UTF-8;
+/// truncated reads may end in the middle of a multi-byte code point, in which
+/// case the incomplete tail is dropped. Any NUL byte or invalid sequence before
+/// the tail means the file is binary and must not be returned as text.
+fn decode_text_prefix(data: Vec<u8>, truncated: bool) -> Option<String> {
+    if data.contains(&0) {
+        return None;
+    }
+    if !truncated {
+        return String::from_utf8(data).ok();
+    }
+    match std::str::from_utf8(&data) {
+        Ok(s) => Some(s.to_string()),
+        Err(err) if err.error_len().is_none() => {
+            let valid = &data[..err.valid_up_to()];
+            std::str::from_utf8(valid).ok().map(str::to_string)
+        }
+        Err(_) => None,
     }
 }
 
@@ -453,6 +465,24 @@ mod tests {
 
         assert!(guard.read_file("bin.dat", None, 1024).await.is_err());
         assert!(guard.list_dir("src/main.rs", None).await.is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn truncated_preview_rejects_binary_and_cuts_clean_utf8() {
+        let root = temp_root("io-trunc");
+        let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
+        let mut big_binary = vec![b'x'; 4];
+        big_binary.push(0);
+        big_binary.extend_from_slice(&[b'y'; 64]);
+        std::fs::write(root.join("big.bin"), big_binary).unwrap();
+        std::fs::write(root.join("utf8.txt"), "你好世界").unwrap();
+
+        assert!(guard.read_file("big.bin", None, 8).await.is_err());
+        let preview = guard.read_file("utf8.txt", None, 4).await.unwrap();
+        assert!(preview.truncated);
+        assert_eq!(preview.content, "你");
+        assert!(!preview.content.contains('\u{fffd}'));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

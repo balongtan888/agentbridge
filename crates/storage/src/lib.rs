@@ -600,12 +600,16 @@ impl Store {
         since_seq: u64,
         limit: u32,
     ) -> Result<Vec<EventEnvelope>> {
+        // `seq` is stored as a signed SQLite INTEGER. Saturating values above
+        // i64::MAX avoids wrapping to a negative number (which would match
+        // every event instead of none).
+        let since = i64::try_from(since_seq).unwrap_or(i64::MAX);
         let rows = sqlx::query(
             "SELECT session_id, seq, ts, payload FROM events
              WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
         )
         .bind(session_id)
-        .bind(since_seq as i64)
+        .bind(since)
         .bind(limit as i64)
         .fetch_all(&self.pool)
         .await?;
@@ -912,6 +916,7 @@ mod tests {
         let got = store.list_events("s1", 1, 100).await.unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].seq, 2);
+        assert!(store.list_events("s1", u64::MAX, 100).await.unwrap().is_empty());
         assert_eq!(store.get_session("s1").await.unwrap().unwrap().last_seq, 3);
         // A stale writer saving last_seq=0 must not regress the event cursor.
         let mut stale = s.clone();

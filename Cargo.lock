@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agentbridge-adapter-acp"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-protocol",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-adapter-claude"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-protocol",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-adapter-codex"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-protocol",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-adapter-custom"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-protocol",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-agent-adapter"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-protocol",
  "async-trait",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-api"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-core",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-adapter-acp",
  "agentbridge-adapter-claude",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-device"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-security",
  "agentbridge-storage",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-integration-tests"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-api",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-model-gateway"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-protocol",
  "agentbridge-security",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-protocol"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-relay"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-security"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-server"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-api",
  "agentbridge-core",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-session"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-agent-adapter",
  "agentbridge-protocol",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-storage"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-protocol",
  "chrono",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "agentbridge-transport"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentbridge-protocol",
  "tokio",
