@@ -505,9 +505,14 @@ impl Store {
     }
 
     /// Persist all mutable fields of a session row.
+    ///
+    /// `last_seq` is monotonic: event appends update it in the same
+    /// transaction, and a concurrently saved stale SessionRow must not roll
+    /// the sequence counter backwards.
     pub async fn save_session(&self, s: &SessionRow) -> Result<()> {
         sqlx::query(
-            "UPDATE sessions SET title = ?, model = ?, status = ?, external_id = ?, last_seq = ?,
+            "UPDATE sessions SET title = ?, model = ?, status = ?, external_id = ?,
+                                 last_seq = MAX(last_seq, ?),
                                  error = ?, updated_at = ?
              WHERE id = ?",
         )
@@ -893,6 +898,14 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].seq, 2);
         assert_eq!(store.get_session("s1").await.unwrap().unwrap().last_seq, 3);
+        // A stale writer saving last_seq=0 must not regress the event cursor.
+        let mut stale = s.clone();
+        stale.title = "renamed".into();
+        stale.updated_at = now_iso();
+        store.save_session(&stale).await.unwrap();
+        let after_save = store.get_session("s1").await.unwrap().unwrap();
+        assert_eq!(after_save.last_seq, 3);
+        assert_eq!(after_save.title, "renamed");
         assert_eq!(store.list_sessions().await.unwrap().len(), 1);
         assert!(store.delete_session("s1").await.unwrap());
         assert!(store.list_events("s1", 0, 100).await.unwrap().is_empty());

@@ -2,6 +2,11 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.0] - 2026-12-29
+
+### Fixed
+- `save_session` 使用 `last_seq = MAX(last_seq, ?)` 保持事件游标单调，修复陈旧 `SessionRow` 保存时把 `last_seq` 回退的问题；补充回归断言。
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed
