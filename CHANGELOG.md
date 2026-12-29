@@ -2,6 +2,13 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.10.0] - 2026-12-29
+
+### Fixed
+- 配对限流不再无条件信任客户端可伪造的 `X-Forwarded-For` / `X-Real-IP`：新增 `trust_proxy` 配置（默认 `false`，`AGENTBRIDGE_TRUST_PROXY=1/true` 开启），仅在可信反向代理后按转发头分桶，避免轮换请求头绕过配对尝试限流；新增单元测试。
+- Git 工作区状态改用 `git status --porcelain=v1 -z` 与 NUL 分隔解析，正确处理含空格、引号、箭头、非 ASCII 字符及重命名的路径，不再显示旧式 C 转义路径或误拆文件名；新增特殊路径回归测试。
+- 回合结束时先持久化 `TurnCompleted` 与 `StatusChanged(idle)`、保存 idle 会话行，再按顺序广播两个事件；客户端收到 `TurnCompleted` 后立即查询会话即得到 idle，不再偶发读到 running。
+
 ## [0.9.0] - 2026-12-29
 
 ### Fixed

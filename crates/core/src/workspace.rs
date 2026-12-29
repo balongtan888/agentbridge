@@ -254,10 +254,10 @@ impl WorkspaceGuard {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let status = run_git(&target, &["status", "--porcelain=v1"])
+        let status = run_git(&target, &["status", "--porcelain=v1", "-z"])
             .await
             .filter(|o| o.status.success())
-            .map(|o| parse_porcelain(&String::from_utf8_lossy(&o.stdout)))
+            .map(|o| parse_porcelain_z(&o.stdout))
             .unwrap_or_default();
 
         // Unstaged + staged diff against HEAD when possible, otherwise both diffs separately.
@@ -316,19 +316,24 @@ async fn run_git(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
     }
 }
 
-fn parse_porcelain(text: &str) -> Vec<GitStatusEntry> {
+/// Parse `git status --porcelain=v1 -z`. NUL-terminated fields avoid the
+/// C-style quoting (and `old -> new` ambiguity) that affects legacy non-`-z`
+/// output for spaces, quotes, arrows and non-ASCII filenames. Rename/copy
+/// entries are followed by one extra NUL field holding the source path.
+fn parse_porcelain_z(bytes: &[u8]) -> Vec<GitStatusEntry> {
     let mut out = Vec::new();
-    for line in text.lines() {
-        if line.len() < 4 {
+    let mut fields = bytes.split(|b| *b == 0);
+    while let Some(field) = fields.next() {
+        if field.len() < 4 || field[2] != b' ' {
             continue;
         }
-        let status = line[..2].trim().to_string();
-        let mut path = line[3..].to_string();
-        if let Some((_, new_path)) = path.rsplit_once(" -> ") {
-            path = new_path.to_string();
-        }
-        let path = path.trim_matches('"').to_string();
+        let status = String::from_utf8_lossy(&field[..2]).trim().to_string();
+        let path = String::from_utf8_lossy(&field[3..]).to_string();
+        let is_rename_or_copy = status.contains('R') || status.contains('C');
         out.push(GitStatusEntry { status, path });
+        if is_rename_or_copy {
+            let _ = fields.next();
+        }
     }
     out
 }
@@ -396,6 +401,19 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn porcelain_z_preserves_special_paths_and_skips_rename_source() {
+        let raw = b" M \"quoted\" name.rs\0R  old -> arrow.txt\0from -> old.txt\0?? unicode-\xe5\x92\x96\xe5\x95\xa1.txt\0";
+        let entries = parse_porcelain_z(raw);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].status, "M");
+        assert_eq!(entries[0].path, "\"quoted\" name.rs");
+        assert_eq!(entries[1].status, "R");
+        assert_eq!(entries[1].path, "old -> arrow.txt");
+        assert_eq!(entries[2].status, "??");
+        assert_eq!(entries[2].path, "unicode-\u{5496}\u{5561}.txt");
     }
 
     #[tokio::test]

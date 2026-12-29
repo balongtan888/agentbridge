@@ -401,7 +401,11 @@ struct StatusWriter {
 }
 
 impl StatusWriter {
-    async fn publish(&mut self, event: SessionEvent) -> EventEnvelope {
+    /// Append an event and advance the row sequence without broadcasting yet.
+    /// Lets a multi-event transition (TurnCompleted + StatusChanged) be
+    /// persisted and reflected on the session row before subscribers can see
+    /// the first event.
+    async fn persist_event(&mut self, event: SessionEvent) -> EventEnvelope {
         self.row.last_seq += 1;
         let ts = now_iso();
         self.row.updated_at = ts.clone();
@@ -414,6 +418,11 @@ impl StatusWriter {
         if let Err(e) = self.inner.store.append_event(&env).await {
             tracing::error!(target: "agentbridge::session", "failed to persist event: {e}");
         }
+        env
+    }
+
+    async fn publish(&mut self, event: SessionEvent) -> EventEnvelope {
+        let env = self.persist_event(event).await;
         let _ = self.inner.event_tx.send(env.clone());
         env
     }
@@ -508,8 +517,32 @@ async fn run_supervisor(
                                 writer.apply_status(SessionStatus::WaitingApproval, None).await;
                             }
                             SessionEvent::TurnCompleted { .. } => {
-                                writer.publish(ev).await;
-                                writer.apply_status(SessionStatus::Idle, None).await;
+                                if writer.row.status != SessionStatus::Idle
+                                    || writer.row.error.is_some()
+                                {
+                                    writer.row.status = SessionStatus::Idle;
+                                    writer.row.error = None;
+                                    // Persist both events and the idle row before
+                                    // broadcasting TurnCompleted. Otherwise a
+                                    // client that reads the session immediately
+                                    // on TurnCompleted can still see `running`
+                                    // until the following StatusChanged lands.
+                                    let turn_env = writer.persist_event(ev).await;
+                                    let status_env = writer
+                                        .persist_event(SessionEvent::StatusChanged {
+                                            status: SessionStatus::Idle,
+                                        })
+                                        .await;
+                                    let _ = writer.inner.store.save_session(&writer.row).await;
+                                    let _ = writer.inner.event_tx.send(turn_env);
+                                    let _ = writer.inner.event_tx.send(status_env);
+                                    let _ = writer
+                                        .inner
+                                        .session_tx
+                                        .send(writer.row.to_view(true));
+                                } else {
+                                    writer.publish(ev).await;
+                                }
                             }
                             SessionEvent::Usage { input_tokens, output_tokens, cost_usd, .. } => {
                                 let (i, o, c) = (input_tokens.unwrap_or(0), output_tokens.unwrap_or(0), cost_usd.unwrap_or(0.0));

@@ -104,19 +104,26 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Client identity for rate limiting unauthenticated requests.
-pub fn client_key(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            return first.to_string();
+///
+/// Forwarded-IP headers are only honored when `trust_proxy` is explicitly
+/// enabled; otherwise any client could rotate `X-Forwarded-For` to bypass the
+/// pairing-attempt rate limit. Without a trusted proxy all direct clients
+/// share the safer global `direct` bucket.
+pub fn client_key(headers: &HeaderMap, trust_proxy: bool) -> String {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                return first.to_string();
+            }
         }
-    }
-    if let Some(real) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-    {
-        return real.to_string();
+        if let Some(real) = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return real.to_string();
+        }
     }
     "direct".to_string()
 }
@@ -278,5 +285,17 @@ mod tests {
         assert_eq!(bearer_token(&auth("Bearer")), None);
         assert_eq!(bearer_token(&auth("Basic abc")), None);
         assert_eq!(bearer_token(&auth("Bearer   ")), None);
+    }
+
+    #[test]
+    fn forwarded_headers_are_ignored_unless_proxy_is_trusted() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7, 10.0.0.1"));
+        assert_eq!(client_key(&headers, false), "direct");
+        assert_eq!(client_key(&headers, true), "203.0.113.7");
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.9"));
+        assert_eq!(client_key(&headers, false), "direct");
+        assert_eq!(client_key(&headers, true), "198.51.100.9");
     }
 }

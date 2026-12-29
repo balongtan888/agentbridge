@@ -9,6 +9,7 @@
 //! | web dist dir | `web_dir` | `AGENTBRIDGE_WEB_DIR` | none |
 //! | pairing TTL (s) | `pairing_ttl_secs` | `AGENTBRIDGE_PAIRING_TTL` | 600 |
 //! | rate limiting | `rate_limit` | `AGENTBRIDGE_RATE_LIMIT` (`0`/`false`) | on |
+//! | trust proxy headers | `trust_proxy` | `AGENTBRIDGE_TRUST_PROXY` (`1`/`true`) | off |
 //! | agent binaries | `codex_bin`, `claude_bin`, `opencode_bin`, `gemini_bin`, `qwen_bin` | `AGENTBRIDGE_CODEX_BIN`, … | `codex`, `claude`, `opencode`, `gemini`, `qwen` |
 //! | custom agents | `custom_agents` | `AGENTBRIDGE_CUSTOM_AGENTS` (JSON array) | none |
 //! | max file size | `max_file_bytes` | — | 512 KiB |
@@ -33,6 +34,10 @@ pub struct Config {
     pub web_dir: Option<PathBuf>,
     pub pairing_ttl_secs: i64,
     pub rate_limit: bool,
+    /// Honor `X-Forwarded-For` / `X-Real-IP` for unauthenticated rate-limit
+    /// keys. Off by default: clients can spoof these headers unless a trusted
+    /// reverse proxy overwrites them.
+    pub trust_proxy: bool,
     pub codex_bin: String,
     pub claude_bin: String,
     pub opencode_bin: String,
@@ -52,6 +57,7 @@ struct FileConfig {
     web_dir: Option<String>,
     pairing_ttl_secs: Option<i64>,
     rate_limit: Option<bool>,
+    trust_proxy: Option<bool>,
     codex_bin: Option<String>,
     claude_bin: Option<String>,
     opencode_bin: Option<String>,
@@ -90,6 +96,7 @@ impl Config {
             web_dir: None,
             pairing_ttl_secs: DEFAULT_PAIRING_TTL_SECS,
             rate_limit: true,
+            trust_proxy: false,
             codex_bin: "codex".into(),
             claude_bin: "claude".into(),
             opencode_bin: "opencode".into(),
@@ -131,6 +138,9 @@ impl Config {
                     }
                     if let Some(v) = f.rate_limit {
                         cfg.rate_limit = v;
+                    }
+                    if let Some(v) = f.trust_proxy {
+                        cfg.trust_proxy = v;
                     }
                     if let Some(v) = f.codex_bin {
                         cfg.codex_bin = v;
@@ -190,6 +200,9 @@ impl Config {
         if let Some(v) = env_non_empty("AGENTBRIDGE_RATE_LIMIT") {
             cfg.rate_limit = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no");
         }
+        if let Some(v) = env_non_empty("AGENTBRIDGE_TRUST_PROXY") {
+            cfg.trust_proxy = matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
         if let Some(v) = env_non_empty("AGENTBRIDGE_CODEX_BIN") {
             cfg.codex_bin = v;
         }
@@ -229,6 +242,7 @@ impl Config {
             web_dir: None,
             pairing_ttl_secs: DEFAULT_PAIRING_TTL_SECS,
             rate_limit: false,
+            trust_proxy: false,
             codex_bin: "codex".into(),
             claude_bin: "claude".into(),
             opencode_bin: "opencode".into(),
