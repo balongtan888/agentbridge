@@ -89,11 +89,13 @@ impl FromRequestParts<SharedState> for AuthDevice {
 pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let token = value.trim();
-    let token = if token.len() > 7 && token[..7].eq_ignore_ascii_case("bearer ") {
-        token[7..].trim()
-    } else {
+    // Byte-slice via `get` so a malformed non-ASCII header returns `None`
+    // instead of panicking on a non-char-boundary index.
+    let prefix = token.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("bearer ") {
         return None;
-    };
+    }
+    let token = token.get(7..)?.trim();
     if token.is_empty() {
         None
     } else {
@@ -246,4 +248,35 @@ where
     spawn_event_pump(state.clone());
     let app = build_router(state);
     axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn auth(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes(value.as_bytes()).expect("test header must be valid"),
+        );
+        headers
+    }
+
+    #[test]
+    fn bearer_token_parses_valid_header() {
+        assert_eq!(bearer_token(&auth("Bearer secret-token")).as_deref(), Some("secret-token"));
+        assert_eq!(bearer_token(&auth("bearer   token  ")).as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn bearer_token_rejects_non_ascii_and_malformed_headers_without_panicking() {
+        // Seven bytes land in the middle of a multi-byte UTF-8 character;
+        // slicing at byte 7 used to panic before checking the prefix.
+        assert_eq!(bearer_token(&auth("éééé")), None);
+        assert_eq!(bearer_token(&auth("Bearer")), None);
+        assert_eq!(bearer_token(&auth("Basic abc")), None);
+        assert_eq!(bearer_token(&auth("Bearer   ")), None);
+    }
 }

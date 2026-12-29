@@ -425,7 +425,10 @@ impl StatusWriter {
         }
         self.row.status = status;
         self.row.error = error;
-        let _ = self.inner.store.save_session(&self.row).await;
+        // Persist the status-change event before exposing the new status on
+        // the session row. Saving first let readers observe the terminal
+        // status and subscribe before the matching event existed (empty
+        // initial snapshot), racing supervisors and device polls.
         let _ = self.publish(SessionEvent::StatusChanged { status }).await;
         let _ = self.inner.store.save_session(&self.row).await;
         let _ = self.inner.session_tx.send(self.row.to_view(true));

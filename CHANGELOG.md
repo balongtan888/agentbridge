@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-29
+
+### Fixed
+- `bearer_token` 改用安全字节切片解析 `Authorization` 头；包含非 ASCII 字符或非字符边界的畸形头返回 `None`，不再因 `token[..7]` 切片触发服务 panic；新增畸形请求头单元测试。
+- 会话状态切换改为先持久化 `StatusChanged` 事件再保存带新状态的 session 行，消除“已看到 idle 但初始订阅快照为空”的竞态，修复多设备订阅测试偶发失败。
+
 ## [0.8.0] - 2026-12-29
 
 ### Changed
