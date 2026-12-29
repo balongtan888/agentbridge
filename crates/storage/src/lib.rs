@@ -563,13 +563,28 @@ impl Store {
     pub async fn append_event(&self, env: &EventEnvelope) -> Result<()> {
         let payload = serde_json::to_string(&env.event)?;
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO events (session_id, seq, ts, payload) VALUES (?, ?, ?, ?)")
-            .bind(&env.session_id)
-            .bind(env.seq as i64)
-            .bind(&env.ts)
-            .bind(&payload)
-            .execute(&mut *tx)
-            .await?;
+        // events has no FK constraint on legacy databases. The existence check
+        // is folded into the INSERT (the transaction's first statement stays a
+        // write, avoiding a WAL read-snapshot upgrade race) so unknown sessions
+        // can never leave orphan events behind.
+        let inserted = sqlx::query(
+            "INSERT INTO events (session_id, seq, ts, payload)
+             SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)",
+        )
+        .bind(&env.session_id)
+        .bind(env.seq as i64)
+        .bind(&env.ts)
+        .bind(&payload)
+        .bind(&env.session_id)
+        .execute(&mut *tx)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Err(StorageError::NotFound(format!(
+                "session {}",
+                env.session_id
+            )));
+        }
         sqlx::query("UPDATE sessions SET last_seq = MAX(last_seq, ?) WHERE id = ?")
             .bind(env.seq as i64)
             .bind(&env.session_id)
@@ -909,6 +924,24 @@ mod tests {
         assert_eq!(store.list_sessions().await.unwrap().len(), 1);
         assert!(store.delete_session("s1").await.unwrap());
         assert!(store.list_events("s1", 0, 100).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn append_event_rejects_unknown_session_without_orphan_event() {
+        let store = Store::open_in_memory().await.unwrap();
+        let env = EventEnvelope {
+            session_id: "missing".into(),
+            seq: 1,
+            ts: now_iso(),
+            event: SessionEvent::UserMessage { text: "hi".into() },
+        };
+        let err = store.append_event(&env).await.unwrap_err();
+        assert!(matches!(err, StorageError::NotFound(_)), "{err}");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "no orphan event may be persisted");
     }
 
     #[tokio::test]

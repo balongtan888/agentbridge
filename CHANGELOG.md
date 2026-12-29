@@ -2,6 +2,11 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.6.0] - 2026-12-29
+
+### Fixed
+- `append_event` 将会话存在性校验并入 `INSERT ... SELECT ... WHERE EXISTS`（事务首条语句保持写锁，避免 WAL 读快照升级竞争），未知会话返回 `NotFound` 并回滚，防止向 `events` 表写入孤儿事件；补充回归测试。
+
 ## [0.5.0] - 2026-12-29
 
 ### Fixed
