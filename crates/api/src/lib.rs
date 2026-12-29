@@ -273,7 +273,10 @@ mod tests {
 
     #[test]
     fn bearer_token_parses_valid_header() {
-        assert_eq!(bearer_token(&auth("Bearer secret-token")).as_deref(), Some("secret-token"));
+        assert_eq!(
+            bearer_token(&auth("Bearer secret-token")).as_deref(),
+            Some("secret-token")
+        );
         assert_eq!(bearer_token(&auth("bearer   token  ")).as_deref(), Some("token"));
     }
 
@@ -290,7 +293,10 @@ mod tests {
     #[test]
     fn forwarded_headers_are_ignored_unless_proxy_is_trusted() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7, 10.0.0.1"));
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.7, 10.0.0.1"),
+        );
         assert_eq!(client_key(&headers, false), "direct");
         assert_eq!(client_key(&headers, true), "203.0.113.7");
         let mut headers = HeaderMap::new();

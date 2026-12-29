@@ -69,27 +69,23 @@ impl DeviceService {
         }
         let hash = sha256_hex(&normalized);
         let device_id = uuid::Uuid::new_v4().to_string();
-        let ok = self
-            .store
-            .consume_pairing_code(&hash, &now_iso(), &device_id)
-            .await?;
-        if !ok {
-            return Err(DeviceError::InvalidPairingCode);
-        }
-
         let token = random_token(32)?;
         let name = sanitize(device_name, 48, "Unnamed device");
         let kind = sanitize_kind(device_kind);
+        let now = now_iso();
         let device = DeviceRow {
-            id: device_id.clone(),
+            id: device_id,
             name,
             kind,
             token_hash: sha256_hex(&token),
-            created_at: now_iso(),
-            last_seen_at: Some(now_iso()),
+            created_at: now.clone(),
+            last_seen_at: Some(now.clone()),
             revoked_at: None,
         };
-        self.store.insert_device(&device).await?;
+        let paired = self.store.complete_pairing(&hash, &now, &device).await?;
+        if !paired {
+            return Err(DeviceError::InvalidPairingCode);
+        }
         Ok(PairedDevice { token, device })
     }
 

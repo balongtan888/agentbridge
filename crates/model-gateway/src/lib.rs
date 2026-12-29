@@ -121,8 +121,18 @@ impl ModelGateway {
         if !req.name.trim().is_empty() {
             row.name = req.name.trim().to_string();
         }
+        let kind_changed = req.kind != row.kind;
+        let base_url = match req.base_url.as_deref() {
+            Some(raw) => resolve_base_url(req.kind, Some(raw))?,
+            // Omitted base_url keeps a custom URL only when the provider kind
+            // did not change; switching kinds must pick the new kind's default
+            // (or fail for kinds without a default) instead of silently
+            // pointing Anthropic/Gemini at the old OpenAI endpoint.
+            None if !kind_changed => row.base_url.clone(),
+            None => resolve_base_url(req.kind, None)?,
+        };
         row.kind = req.kind;
-        row.base_url = resolve_base_url(req.kind, req.base_url.as_deref().or(Some(&row.base_url)))?;
+        row.base_url = base_url;
         match req.api_key {
             Some(key) if key.trim().is_empty() => {
                 row.api_key_enc = None;
@@ -406,6 +416,47 @@ mod tests {
         assert!(updated.has_api_key);
         assert!(!updated.enabled);
         assert!(gw.route(&view.id, None).await.is_err()); // disabled
+
+        // Switching provider kind without an explicit base_url must adopt
+        // the new kind's default instead of keeping the old OpenAI URL.
+        let switched = gw
+            .update(
+                &view.id,
+                ProviderRequest {
+                    name: "Mock".into(),
+                    kind: ProviderKind::Anthropic,
+                    base_url: None,
+                    api_key: None,
+                    models: None,
+                    enabled: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(switched.kind, ProviderKind::Anthropic);
+        assert_eq!(switched.base_url, "https://api.anthropic.com/v1");
+        assert!(switched.has_api_key, "omitted api_key must keep the stored key");
+
+        // A kind without a default URL (Custom) cannot silently reuse the old
+        // endpoint when base_url is omitted; the stored provider stays intact.
+        let err = gw
+            .update(
+                &view.id,
+                ProviderRequest {
+                    name: "Mock".into(),
+                    kind: ProviderKind::Custom,
+                    base_url: None,
+                    api_key: None,
+                    models: None,
+                    enabled: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GatewayError::Invalid(_)), "{err}");
+        let intact = gw.get(&view.id).await.unwrap();
+        assert_eq!(intact.kind, ProviderKind::Anthropic);
+        assert_eq!(intact.base_url, "https://api.anthropic.com/v1");
 
         // 404-ish error path: provider pointing at a dead path
         let bad = gw

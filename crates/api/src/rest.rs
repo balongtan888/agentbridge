@@ -72,10 +72,7 @@ pub async fn pair(
 ) -> Result<Json<PairResponse>, ApiError> {
     check_sensitive(
         &state,
-        &format!(
-            "pair:{}",
-            client_key(&headers, state.core.config.trust_proxy)
-        ),
+        &format!("pair:{}", client_key(&headers, state.core.config.trust_proxy)),
     )?;
     if req.device_name.trim().is_empty() {
         return Err(ApiError::BadRequest("device_name is required".into()));

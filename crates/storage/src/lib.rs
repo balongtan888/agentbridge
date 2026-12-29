@@ -370,6 +370,46 @@ impl Store {
         Ok(())
     }
 
+    /// Atomically consume a valid pairing code and insert the paired device.
+    /// If the device insert fails (constraint/IO), the transaction rolls back
+    /// so the single-use code is not burned without producing a device.
+    pub async fn complete_pairing(&self, code_hash: &str, now: &str, d: &DeviceRow) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let consumed = sqlx::query(
+            "UPDATE pairing_codes SET used_at = ?, used_by = ?
+             WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+        )
+        .bind(now)
+        .bind(&d.id)
+        .bind(code_hash)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        if consumed.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO devices (id, name, kind, token_hash, created_at, last_seen_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&d.id)
+        .bind(&d.name)
+        .bind(&d.kind)
+        .bind(&d.token_hash)
+        .bind(&d.created_at)
+        .bind(&d.last_seen_at)
+        .bind(&d.revoked_at)
+        .execute(&mut *tx)
+        .await;
+        if let Err(e) = inserted {
+            let _ = tx.rollback().await;
+            return Err(e.into());
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     // ----- pairing codes -----
 
     pub async fn insert_pairing_code(
@@ -580,10 +620,7 @@ impl Store {
         .await?;
         if inserted.rows_affected() == 0 {
             tx.rollback().await?;
-            return Err(StorageError::NotFound(format!(
-                "session {}",
-                env.session_id
-            )));
+            return Err(StorageError::NotFound(format!("session {}", env.session_id)));
         }
         sqlx::query("UPDATE sessions SET last_seq = MAX(last_seq, ?) WHERE id = ?")
             .bind(env.seq as i64)
@@ -876,6 +913,60 @@ mod tests {
         assert!(store.revoke_device("dev1", &now_iso()).await.unwrap());
         assert!(store.device_by_id("dev1").await.unwrap().unwrap().is_revoked());
         assert_eq!(store.count_devices().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn complete_pairing_rolls_back_code_when_device_insert_fails() {
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .insert_pairing_code("h-atomic", &now_iso(), &iso_in(60))
+            .await
+            .unwrap();
+        let existing = DeviceRow {
+            id: "dup".into(),
+            name: "existing".into(),
+            kind: "web".into(),
+            token_hash: "th-existing".into(),
+            created_at: now_iso(),
+            last_seen_at: None,
+            revoked_at: None,
+        };
+        store.insert_device(&existing).await.unwrap();
+
+        let now = now_iso();
+        let conflicting = DeviceRow {
+            id: "dup".into(),
+            name: "new".into(),
+            kind: "web".into(),
+            token_hash: "th-new".into(),
+            created_at: now.clone(),
+            last_seen_at: Some(now.clone()),
+            revoked_at: None,
+        };
+        assert!(store
+            .complete_pairing("h-atomic", &now, &conflicting)
+            .await
+            .is_err());
+
+        // The failed insert rolled back the code consumption, so a valid
+        // device can still redeem the same single-use code.
+        let fresh = DeviceRow {
+            id: "fresh".into(),
+            name: "phone".into(),
+            kind: "mobile".into(),
+            token_hash: "th-fresh".into(),
+            created_at: now.clone(),
+            last_seen_at: Some(now.clone()),
+            revoked_at: None,
+        };
+        assert!(store.complete_pairing("h-atomic", &now, &fresh).await.unwrap());
+        assert!(store.device_by_id("fresh").await.unwrap().is_some());
+        let another = DeviceRow {
+            id: "another".into(),
+            token_hash: "th-another".into(),
+            ..fresh.clone()
+        };
+        assert!(!store.complete_pairing("h-atomic", &now, &another).await.unwrap());
     }
 
     #[tokio::test]

@@ -209,9 +209,8 @@ impl WorkspaceGuard {
         if truncated {
             data.truncate(max_bytes);
         }
-        let content = decode_text_prefix(data, truncated).ok_or_else(|| {
-            CoreError::InvalidInput("binary file cannot be displayed as text".into())
-        })?;
+        let content = decode_text_prefix(data, truncated)
+            .ok_or_else(|| CoreError::InvalidInput("binary file cannot be displayed as text".into()))?;
         Ok(FileContent {
             path: rel,
             size,
@@ -399,8 +398,7 @@ mod tests {
         let outside = temp_root("outside");
         std::fs::write(outside.join("secret.txt"), "top secret").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
-        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("secret-link.txt"))
-            .unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("secret-link.txt")).unwrap();
         let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
         assert!(guard.resolve("link/secret.txt", None).is_err());
         assert!(guard.resolve("link", None).is_err());

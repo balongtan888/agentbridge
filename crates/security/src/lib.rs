@@ -164,9 +164,7 @@ fn read_master_key(path: &std::path::Path) -> Result<Vec<u8>, SecurityError> {
         .decode(trimmed.as_bytes())
         .map_err(|e| SecurityError::Encoding(format!("master.key: {e}")))?;
     if bytes.len() != MASTER_KEY_LEN {
-        return Err(SecurityError::Encoding(
-            "master.key has wrong length".into(),
-        ));
+        return Err(SecurityError::Encoding("master.key has wrong length".into()));
     }
     Ok(bytes)
 }

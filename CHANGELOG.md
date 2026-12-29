@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.12.0] - 2026-12-29
+
+### Fixed
+- `ModelGateway::update` 在切换 provider 类型且未显式传入 `base_url` 时按新类型解析默认地址，不再沿用旧类型地址；新类型无默认地址时拒绝更新并保留原配置；扩展现有 CRUD 回归测试。
+- 配对码兑换与设备插入合并到单个 SQLite 事务，设备写入失败时回滚配对码消费；新增配对码失败回滚回归测试。
+
 ## [0.11.0] - 2026-12-29
 
 ### Fixed
