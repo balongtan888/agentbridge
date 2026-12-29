@@ -2,6 +2,11 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.0] - 2026-12-29
+
+### Changed
+- `WorkspaceGuard::read_file` 改为按 `max_bytes + 1` 有界读取（`AsyncReadExt::take`），不再为返回小段预览把整个大文件载入内存；补充截断与 0 字节边界断言。
+
 ## [0.7.0] - 2026-12-29
 
 ### Fixed

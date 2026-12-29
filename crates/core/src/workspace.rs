@@ -7,6 +7,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use agentbridge_protocol::{FileContent, FileEntry, FileListing, GitDiffView, GitStatusEntry};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::CoreError;
@@ -144,7 +145,6 @@ impl WorkspaceGuard {
                 continue;
             }
             let full = entry.path();
-            // Follow symlinks for metadata, but never expose entries that resolve outside the roots.
             let meta = match tokio::fs::metadata(&full).await {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -193,15 +193,26 @@ impl WorkspaceGuard {
         }
         let size = meta.len();
         let rel = Self::display_path(&base_dir, &target);
-        let data = tokio::fs::read(&target)
+        // Read at most max_bytes + 1 bytes: enough to detect truncation without
+        // pulling a multi-gigabyte log/artifact into memory just to return a
+        // small preview.
+        let mut file = tokio::fs::File::open(&target)
+            .await
+            .map_err(|e| CoreError::Workspace(format!("cannot read file: {e}")))?;
+        let mut data = Vec::new();
+        (&mut file)
+            .take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut data)
             .await
             .map_err(|e| CoreError::Workspace(format!("cannot read file: {e}")))?;
         let truncated = data.len() > max_bytes;
-        let slice = if truncated { &data[..max_bytes] } else { &data[..] };
+        if truncated {
+            data.truncate(max_bytes);
+        }
         let content = if truncated {
-            String::from_utf8_lossy(slice).to_string()
+            String::from_utf8_lossy(&data).to_string()
         } else {
-            match String::from_utf8(slice.to_vec()) {
+            match String::from_utf8(data) {
                 Ok(s) if !s.contains('\u{0}') => s,
                 _ => {
                     return Err(CoreError::InvalidInput(
@@ -416,6 +427,11 @@ mod tests {
         let truncated = guard.read_file("src/main.rs", None, 4).await.unwrap();
         assert!(truncated.truncated);
         assert_eq!(truncated.size, 13);
+        assert_eq!(truncated.content, "fn m");
+
+        let empty_prefix = guard.read_file("src/main.rs", None, 0).await.unwrap();
+        assert!(empty_prefix.truncated);
+        assert!(empty_prefix.content.is_empty());
 
         assert!(guard.read_file("bin.dat", None, 1024).await.is_err());
         assert!(guard.list_dir("src/main.rs", None).await.is_err());
