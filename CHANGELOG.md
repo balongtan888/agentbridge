@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.15.0] - 2026-12-30
+
+### Fixed
+- SQLite 写入侧校验序列号范围：`insert_session`/`save_session` 的 `last_seq` 与 `append_event` 的 `seq` 超过 `i64::MAX` 时在写库前返回 `Invalid`，修复强转为负数后事件排序错乱、last_seq 不前进及后续游标异常；补充超范围拒绝与最大合法值回归测试。
+- JSON-RPC 子进程读取改为有界流式读行（上限 1 MiB），超长行边读边丢弃而不缓存，避免异常或恶意适配器用单行超大输出耗尽内存；新增超长行丢弃且后续行保持可解析回归测试。
+
 ## [0.14.0] - 2026-12-29
 
 ### Fixed

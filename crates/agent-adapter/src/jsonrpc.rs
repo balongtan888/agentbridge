@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 
@@ -130,19 +130,28 @@ impl StdioRpc {
             let closed = closed.clone();
             let incoming_tx = incoming_tx.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
                 loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => {
-                            let line = line.trim();
-                            if line.is_empty() {
+                    match read_next_line(&mut reader, &mut line, MAX_RPC_LINE_BYTES).await {
+                        Ok(Some(truncated)) => {
+                            if truncated {
+                                tracing::warn!(
+                                    target: "agentbridge::rpc",
+                                    "ignoring oversized JSON-RPC line (> {MAX_RPC_LINE_BYTES} bytes)"
+                                );
+                                continue;
+                            }
+                            let text = String::from_utf8_lossy(&line);
+                            let text = text.trim();
+                            if text.is_empty() {
                                 continue;
                             }
                             // Tolerate non-JSON banner lines from CLIs.
-                            let msg: Value = match serde_json::from_str(line) {
+                            let msg: Value = match serde_json::from_str(text) {
                                 Ok(v) => v,
                                 Err(_) => {
-                                    tracing::debug!(target: "agentbridge::rpc", "ignoring non-JSON line: {}", truncate(line, 200));
+                                    tracing::debug!(target: "agentbridge::rpc", "ignoring non-JSON line: {}", truncate(text, 200));
                                     continue;
                                 }
                             };
@@ -296,6 +305,46 @@ impl StdioRpc {
     }
 }
 
+/// Maximum assembled JSON-RPC line size accepted from a child process.
+/// Longer lines are discarded while streaming instead of being buffered,
+/// so a buggy or hostile adapter cannot exhaust memory with one huge line.
+const MAX_RPC_LINE_BYTES: usize = 1024 * 1024;
+
+/// Read one newline-delimited line without ever retaining more than `max`
+/// bytes in `line`. Returns `Ok(None)` at EOF, otherwise `Some(truncated)`.
+async fn read_next_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let mut truncated = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok(if line.is_empty() && !truncated {
+                None
+            } else {
+                Some(truncated)
+            });
+        }
+        let newline = buf.iter().position(|&b| b == b'\n');
+        let take = newline.unwrap_or(buf.len());
+        if !truncated {
+            if line.len().saturating_add(take) <= max {
+                line.extend_from_slice(&buf[..take]);
+            } else {
+                truncated = true;
+                line.clear();
+            }
+        }
+        reader.consume(if newline.is_some() { take + 1 } else { take });
+        if newline.is_some() {
+            return Ok(Some(truncated));
+        }
+    }
+}
+
 fn route_message(
     msg: &Value,
     pending: &Arc<StdMutex<HashMap<u64, oneshot::Sender<RpcOutcome>>>>,
@@ -434,6 +483,23 @@ for line in sys.stdin:
         assert!(matches!(err, AdapterError::Protocol(_)));
         assert!(rpc.alive());
         rpc.kill().await;
+    }
+
+    #[tokio::test]
+    async fn oversized_line_is_discarded_without_buffering_and_next_line_survives() {
+        let mut data = vec![b'x'; 64];
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"ok\":true}\n");
+        data.extend_from_slice(b"last-without-newline");
+        let mut reader = BufReader::new(&data[..]);
+        let mut line = Vec::new();
+        assert_eq!(read_next_line(&mut reader, &mut line, 32).await.unwrap(), Some(true));
+        assert!(line.is_empty(), "oversized line must not be retained");
+        assert_eq!(read_next_line(&mut reader, &mut line, 32).await.unwrap(), Some(false));
+        assert_eq!(line, b"{\"ok\":true}");
+        assert_eq!(read_next_line(&mut reader, &mut line, 32).await.unwrap(), Some(false));
+        assert_eq!(line, b"last-without-newline");
+        assert_eq!(read_next_line(&mut reader, &mut line, 32).await.unwrap(), None);
     }
 
     #[tokio::test]

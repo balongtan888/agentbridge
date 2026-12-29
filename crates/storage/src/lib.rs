@@ -119,6 +119,15 @@ CREATE INDEX IF NOT EXISTS idx_pairing_codes_expiry ON pairing_codes (expires_at
 "#;
 
 /// UTC timestamp in a fixed lexicographically-sortable RFC 3339 form.
+fn sqlite_seq(value: u64, field: &str) -> Result<i64> {
+    i64::try_from(value).map_err(|_| {
+        StorageError::Invalid(format!(
+            "{field} {value} exceeds SQLite INTEGER max ({})",
+            i64::MAX
+        ))
+    })
+}
+
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -521,6 +530,7 @@ impl Store {
     }
 
     pub async fn insert_session(&self, s: &SessionRow) -> Result<()> {
+        let last_seq = sqlite_seq(s.last_seq, "session.last_seq")?;
         sqlx::query(
             "INSERT INTO sessions (id, title, agent, agent_name, cwd, project_id, model, status,
                                    external_id, last_seq, error, created_at, updated_at)
@@ -535,7 +545,7 @@ impl Store {
         .bind(&s.model)
         .bind(s.status.as_str())
         .bind(&s.external_id)
-        .bind(s.last_seq as i64)
+        .bind(last_seq)
         .bind(&s.error)
         .bind(&s.created_at)
         .bind(&s.updated_at)
@@ -550,6 +560,7 @@ impl Store {
     /// transaction, and a concurrently saved stale SessionRow must not roll
     /// the sequence counter backwards.
     pub async fn save_session(&self, s: &SessionRow) -> Result<()> {
+        let last_seq = sqlite_seq(s.last_seq, "session.last_seq")?;
         sqlx::query(
             "UPDATE sessions SET title = ?, model = ?, status = ?, external_id = ?,
                                  last_seq = MAX(last_seq, ?),
@@ -560,7 +571,7 @@ impl Store {
         .bind(&s.model)
         .bind(s.status.as_str())
         .bind(&s.external_id)
-        .bind(s.last_seq as i64)
+        .bind(last_seq)
         .bind(&s.error)
         .bind(&s.updated_at)
         .bind(&s.id)
@@ -601,6 +612,7 @@ impl Store {
     // ----- events -----
 
     pub async fn append_event(&self, env: &EventEnvelope) -> Result<()> {
+        let seq = sqlite_seq(env.seq, "event.seq")?;
         let payload = serde_json::to_string(&env.event)?;
         let mut tx = self.pool.begin().await?;
         // events has no FK constraint on legacy databases. The existence check
@@ -612,7 +624,7 @@ impl Store {
              SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?)",
         )
         .bind(&env.session_id)
-        .bind(env.seq as i64)
+        .bind(seq)
         .bind(&env.ts)
         .bind(&payload)
         .bind(&env.session_id)
@@ -623,7 +635,7 @@ impl Store {
             return Err(StorageError::NotFound(format!("session {}", env.session_id)));
         }
         sqlx::query("UPDATE sessions SET last_seq = MAX(last_seq, ?) WHERE id = ?")
-            .bind(env.seq as i64)
+            .bind(seq)
             .bind(&env.session_id)
             .execute(&mut *tx)
             .await?;
@@ -1020,6 +1032,66 @@ mod tests {
         assert_eq!(store.list_sessions().await.unwrap().len(), 1);
         assert!(store.delete_session("s1").await.unwrap());
         assert!(store.list_events("s1", 0, 100).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn seq_values_beyond_sqlite_integer_range_are_rejected_before_writing() {
+        let store = Store::open_in_memory().await.unwrap();
+        let base = SessionRow {
+            id: "s-big".into(),
+            title: "big".into(),
+            agent: "codex".into(),
+            agent_name: "Codex".into(),
+            cwd: "/tmp".into(),
+            project_id: None,
+            model: None,
+            status: SessionStatus::Idle,
+            external_id: None,
+            last_seq: 0,
+            error: None,
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        };
+        let mut huge = base.clone();
+        huge.id = "s-huge".into();
+        huge.last_seq = i64::MAX as u64 + 1;
+        let err = store.insert_session(&huge).await.unwrap_err();
+        assert!(matches!(err, StorageError::Invalid(ref m) if m.contains("last_seq")), "{err:?}");
+        assert!(store.get_session("s-huge").await.unwrap().is_none());
+
+        store.insert_session(&base).await.unwrap();
+        let env = EventEnvelope {
+            session_id: "s-big".into(),
+            seq: i64::MAX as u64 + 1,
+            ts: now_iso(),
+            event: SessionEvent::UserMessage { text: "overflow".into() },
+        };
+        let err = store.append_event(&env).await.unwrap_err();
+        assert!(matches!(err, StorageError::Invalid(ref m) if m.contains("event.seq")), "{err:?}");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "out-of-range seq must not persist an event");
+        assert_eq!(store.get_session("s-big").await.unwrap().unwrap().last_seq, 0);
+
+        let mut stale = base.clone();
+        stale.title = "rolled-back".into();
+        stale.last_seq = i64::MAX as u64 + 1;
+        assert!(store.save_session(&stale).await.is_err());
+        let after = store.get_session("s-big").await.unwrap().unwrap();
+        assert_eq!(after.title, "big");
+        assert_eq!(after.last_seq, 0);
+
+        // Max representable seq still works.
+        let ok_env = EventEnvelope {
+            session_id: "s-big".into(),
+            seq: i64::MAX as u64,
+            ts: now_iso(),
+            event: SessionEvent::UserMessage { text: "ok".into() },
+        };
+        store.append_event(&ok_env).await.unwrap();
+        assert_eq!(store.get_session("s-big").await.unwrap().unwrap().last_seq, i64::MAX as u64);
     }
 
     #[tokio::test]
