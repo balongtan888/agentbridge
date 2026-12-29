@@ -149,9 +149,10 @@ impl WorkspaceGuard {
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            if meta.is_dir()
-                && !self.is_within_roots(&std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone()))
-            {
+            // Follow symlinks for metadata, but never expose entries that resolve outside the roots
+            // (including symlinked files, whose size would otherwise leak).
+            let canonical = std::fs::canonicalize(&full).unwrap_or_else(|_| full.clone());
+            if !self.is_within_roots(&canonical) {
                 continue;
             }
             entries.push(FileEntry {
@@ -364,15 +365,24 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn rejects_symlink_escape() {
+    #[tokio::test]
+    async fn rejects_symlink_escape() {
         let root = temp_root("symlink");
         let outside = temp_root("outside");
         std::fs::write(outside.join("secret.txt"), "top secret").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("secret-link.txt"))
+            .unwrap();
         let guard = WorkspaceGuard::new(vec![root.clone()]).unwrap();
         assert!(guard.resolve("link/secret.txt", None).is_err());
         assert!(guard.resolve("link", None).is_err());
+        assert!(guard.resolve("secret-link.txt", None).is_err());
+        let listing = guard.list_dir(".", None).await.unwrap();
+        assert!(
+            !listing.entries.iter().any(|e| e.name == "secret-link.txt"),
+            "symlink to an outside file must not be listed: {:?}",
+            listing.entries
+        );
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
     }

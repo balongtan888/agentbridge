@@ -157,18 +157,27 @@ impl SecretBox {
     }
 }
 
+fn read_master_key(path: &std::path::Path) -> Result<Vec<u8>, SecurityError> {
+    let text = std::fs::read_to_string(path).map_err(|e| SecurityError::Encoding(e.to_string()))?;
+    let trimmed = text.trim();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(trimmed.as_bytes())
+        .map_err(|e| SecurityError::Encoding(format!("master.key: {e}")))?;
+    if bytes.len() != MASTER_KEY_LEN {
+        return Err(SecurityError::Encoding(
+            "master.key has wrong length".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Load or create the installation master key file (0600 permissions on Unix).
+///
+/// Creation is race-safe (`create_new`) and applies 0600 before any bytes are
+/// written, so another local user can never read a partially created key.
 pub fn load_or_create_master_key(path: &std::path::Path) -> Result<Vec<u8>, SecurityError> {
     if path.exists() {
-        let text = std::fs::read_to_string(path).map_err(|e| SecurityError::Encoding(e.to_string()))?;
-        let trimmed = text.trim();
-        let bytes = URL_SAFE_NO_PAD
-            .decode(trimmed.as_bytes())
-            .map_err(|e| SecurityError::Encoding(format!("master.key: {e}")))?;
-        if bytes.len() != MASTER_KEY_LEN {
-            return Err(SecurityError::Encoding("master.key has wrong length".into()));
-        }
-        return Ok(bytes);
+        return read_master_key(path);
     }
     let rng = SystemRandom::new();
     let mut key = vec![0u8; MASTER_KEY_LEN];
@@ -177,13 +186,32 @@ pub fn load_or_create_master_key(path: &std::path::Path) -> Result<Vec<u8>, Secu
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| SecurityError::Encoding(e.to_string()))?;
     }
-    std::fs::write(path, URL_SAFE_NO_PAD.encode(&key)).map_err(|e| SecurityError::Encoding(e.to_string()))?;
+    let encoded = URL_SAFE_NO_PAD.encode(&key);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(key)
+    match options.open(path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(encoded.as_bytes())
+                .map_err(|e| SecurityError::Encoding(e.to_string()))?;
+            file.sync_all()
+                .map_err(|e| SecurityError::Encoding(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| SecurityError::Encoding(e.to_string()))?;
+            }
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_master_key(path),
+        Err(e) => Err(SecurityError::Encoding(e.to_string())),
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +272,12 @@ mod tests {
         let k2 = load_or_create_master_key(&path).unwrap();
         assert_eq!(k1, k2);
         assert_eq!(k1.len(), 32);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "master.key must be created owner-only");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
