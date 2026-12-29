@@ -249,12 +249,21 @@ impl ModelGateway {
         }
     }
 
-    /// Pick the first enabled provider of a given kind (simple routing).
+    /// Prefer an enabled provider of the exact kind; only fall back to a
+    /// generic OpenAI-compatible provider when no exact match exists.
     pub async fn resolve_for_kind(&self, kind: ProviderKind) -> Result<Route, GatewayError> {
         let providers = self.store.list_providers().await?;
-        let row = providers
-            .into_iter()
-            .find(|p| p.enabled && (p.kind == kind || p.kind == ProviderKind::OpenAiCompatible))
+        let exact = providers.iter().position(|p| p.enabled && p.kind == kind);
+        let fallback = if exact.is_none() && kind != ProviderKind::OpenAiCompatible {
+            providers
+                .iter()
+                .position(|p| p.enabled && p.kind == ProviderKind::OpenAiCompatible)
+        } else {
+            None
+        };
+        let row = exact
+            .or(fallback)
+            .map(|i| providers[i].clone())
             .ok_or_else(|| GatewayError::NotFound(format!("no enabled provider for {}", kind.label())))?;
         Ok(Route {
             base_url: row.base_url.clone(),
@@ -286,9 +295,27 @@ impl ModelGateway {
 
 fn resolve_base_url(kind: ProviderKind, provided: Option<&str>) -> Result<String, GatewayError> {
     if let Some(url) = provided.map(|u| u.trim()).filter(|u| !u.is_empty()) {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        let Some(after_scheme) = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"))
+        else {
             return Err(GatewayError::Invalid(
                 "base_url must start with http:// or https://".into(),
+            ));
+        };
+        if after_scheme.is_empty() || after_scheme.starts_with('/') {
+            return Err(GatewayError::Invalid(
+                "base_url must include a host after the scheme".into(),
+            ));
+        }
+        let parsed = reqwest::Url::parse(url).map_err(|e| {
+            GatewayError::Invalid(format!(
+                "base_url must be a valid http:// or https:// URL: {e}"
+            ))
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(GatewayError::Invalid(
+                "base_url must be a valid http:// or https:// URL".into(),
             ));
         }
         return Ok(url.trim_end_matches('/').to_string());
@@ -485,5 +512,60 @@ mod tests {
         );
         assert!(resolve_base_url(ProviderKind::Custom, None).is_err());
         assert!(resolve_base_url(ProviderKind::Custom, Some("ftp://x")).is_err());
+        for bad in [
+            "http://",
+            "https://",
+            "https:///v1",
+            "http://exa mple.com/v1",
+            "https://?x=1",
+        ] {
+            assert!(
+                resolve_base_url(ProviderKind::Custom, Some(bad)).is_err(),
+                "malformed base_url must be rejected: {bad:?}"
+            );
+        }
+        assert_eq!(
+            resolve_base_url(ProviderKind::Custom, Some(" https://example.com/v1/// ")).unwrap(),
+            "https://example.com/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_for_kind_prefers_exact_provider_over_compatible() {
+        let store = Arc::new(Store::open_in_memory().await.unwrap());
+        let sb = Arc::new(SecretBox::new(&[7u8; 32]).unwrap());
+        let gw = ModelGateway::new(store, sb);
+
+        let compatible = gw
+            .create(ProviderRequest {
+                name: "Compat".into(),
+                kind: ProviderKind::OpenAiCompatible,
+                base_url: Some("https://compat.example/v1".into()),
+                api_key: None,
+                models: None,
+                enabled: Some(true),
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let anthropic = gw
+            .create(ProviderRequest {
+                name: "Anthropic".into(),
+                kind: ProviderKind::Anthropic,
+                base_url: None,
+                api_key: None,
+                models: None,
+                enabled: Some(true),
+            })
+            .await
+            .unwrap();
+
+        let exact = gw.resolve_for_kind(ProviderKind::Anthropic).await.unwrap();
+        assert_eq!(exact.provider.id, anthropic.id);
+        assert_eq!(exact.base_url, "https://api.anthropic.com/v1");
+
+        let fallback = gw.resolve_for_kind(ProviderKind::Gemini).await.unwrap();
+        assert_eq!(fallback.provider.id, compatible.id);
+        assert_eq!(fallback.base_url, "https://compat.example/v1");
     }
 }

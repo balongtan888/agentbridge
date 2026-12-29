@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.0] - 2026-12-29
+
+### Fixed
+- `ModelGateway::resolve_for_kind` 优先选择与请求类型完全匹配的启用 provider，仅在没有精确匹配时回退到 OpenAI-Compatible，修复通用兼容 provider 早于专用 provider 创建时遮蔽后者的问题；新增路由优先级回归测试。
+- `base_url` 校验改用 URL 解析并要求 scheme 后包含主机，拒绝 `http://`、`https:///v1` 等无法请求的畸形地址；扩展地址解析回归测试。
+
 ## [0.12.0] - 2026-12-29
 
 ### Fixed
