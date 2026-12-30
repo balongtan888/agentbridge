@@ -40,6 +40,10 @@ pub struct Route {
     pub model: Option<String>,
 }
 
+/// Upper bound for a provider `/models` response body. A compromised or
+/// misbehaving endpoint must not be able to exhaust host memory with one reply.
+const MAX_PROVIDER_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 pub struct ModelGateway {
     store: Arc<Store>,
     secret_box: Arc<SecretBox>,
@@ -203,16 +207,32 @@ impl ModelGateway {
         let key = self.decrypted_key(id).await?;
         let url = format!("{}/models", row.base_url.trim_end_matches('/'));
         let req = self.apply_auth(self.http.get(&url), row.kind, key.as_deref());
-        let resp = req.send().await.map_err(|e| GatewayError::Http(e.to_string()))?;
+        let mut resp = req.send().await.map_err(|e| GatewayError::Http(e.to_string()))?;
         let status = resp.status();
-        let body = resp.text().await.map_err(|e| GatewayError::Http(e.to_string()))?;
+        if let Some(len) = resp.content_length() {
+            if len > MAX_PROVIDER_RESPONSE_BYTES as u64 {
+                return Err(GatewayError::Http(format!(
+                    "provider response exceeds {MAX_PROVIDER_RESPONSE_BYTES} byte limit"
+                )));
+            }
+        }
+        let mut body_bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| GatewayError::Http(e.to_string()))? {
+            if body_bytes.len().saturating_add(chunk.len()) > MAX_PROVIDER_RESPONSE_BYTES {
+                return Err(GatewayError::Http(format!(
+                    "provider response exceeds {MAX_PROVIDER_RESPONSE_BYTES} byte limit"
+                )));
+            }
+            body_bytes.extend_from_slice(&chunk);
+        }
         if !status.is_success() {
+            let body = String::from_utf8_lossy(&body_bytes);
             return Err(GatewayError::Upstream {
                 status: status.as_u16(),
                 message: summarize_error(&body),
             });
         }
-        let json: serde_json::Value = serde_json::from_str(&body)
+        let json: serde_json::Value = serde_json::from_slice(&body_bytes)
             .map_err(|e| GatewayError::Http(format!("invalid JSON from provider: {e}")))?;
         Ok(extract_model_ids(&json))
     }
@@ -316,6 +336,11 @@ fn resolve_base_url(kind: ProviderKind, provided: Option<&str>) -> Result<String
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
             return Err(GatewayError::Invalid(
                 "base_url must be a valid http:// or https:// URL".into(),
+            ));
+        }
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(GatewayError::Invalid(
+                "base_url must not contain a query string or fragment".into(),
             ));
         }
         return Ok(url.trim_end_matches('/').to_string());
@@ -518,6 +543,8 @@ mod tests {
             "https:///v1",
             "http://exa mple.com/v1",
             "https://?x=1",
+            "https://example.com/v1?x=1",
+            "https://example.com/v1#frag",
         ] {
             assert!(
                 resolve_base_url(ProviderKind::Custom, Some(bad)).is_err(),
@@ -567,5 +594,38 @@ mod tests {
         let fallback = gw.resolve_for_kind(ProviderKind::Gemini).await.unwrap();
         assert_eq!(fallback.provider.id, compatible.id);
         assert_eq!(fallback.base_url, "https://compat.example/v1");
+    }
+
+    #[tokio::test]
+    async fn fetch_models_rejects_oversized_provider_response() {
+        async fn huge_models() -> String {
+            "x".repeat(MAX_PROVIDER_RESPONSE_BYTES + 1024)
+        }
+        let app = Router::new().route("/models", get(huge_models));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let store = Arc::new(Store::open_in_memory().await.unwrap());
+        let sb = Arc::new(SecretBox::new(&[3u8; 32]).unwrap());
+        let gw = ModelGateway::new(store, sb);
+        let view = gw
+            .create(ProviderRequest {
+                name: "Huge".into(),
+                kind: ProviderKind::Custom,
+                base_url: Some(format!("http://{addr}")),
+                api_key: None,
+                models: None,
+                enabled: None,
+            })
+            .await
+            .unwrap();
+        let err = gw.fetch_models(&view.id).await.unwrap_err();
+        assert!(
+            matches!(err, GatewayError::Http(ref m) if m.contains("exceeds")),
+            "oversized provider reply must be rejected, got {err:?}"
+        );
     }
 }

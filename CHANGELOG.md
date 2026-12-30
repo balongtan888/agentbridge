@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.16.0] - 2026-12-30
+
+### Fixed
+- 模型网关 `fetch_models` 限制 provider 响应体最大 4 MiB（先检查 Content-Length，流式读取超过即中止），避免异常或恶意 provider 返回超大响应耗尽宿主内存；新增超大响应回归测试。
+- `base_url` 校验拒绝包含查询串或片段（`?`/`#`）的地址，避免后续拼接 `/models` 生成错误 URL；扩展地址校验回归测试。
+
 ## [0.15.0] - 2026-12-30
 
 ### Fixed
