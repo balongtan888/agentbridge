@@ -119,6 +119,16 @@ CREATE INDEX IF NOT EXISTS idx_pairing_codes_expiry ON pairing_codes (expires_at
 "#;
 
 /// UTC timestamp in a fixed lexicographically-sortable RFC 3339 form.
+fn nonneg_u64(v: f64) -> u64 {
+    if !v.is_finite() || v <= 0.0 {
+        0
+    } else if v >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        v as u64
+    }
+}
+
 fn sqlite_seq(value: u64, field: &str) -> Result<i64> {
     i64::try_from(value).map_err(|_| {
         StorageError::Invalid(format!(
@@ -769,14 +779,24 @@ impl Store {
         output_tokens: u64,
         cost_usd: f64,
     ) -> Result<()> {
+        // SQLite integers are signed 64-bit; casting u64 directly wrapped
+        // large token counts negative (and the summary later clamped them to
+        // zero). Clamp to i64::MAX and reject non-finite/negative costs.
+        let input_tokens = i64::try_from(input_tokens).unwrap_or(i64::MAX);
+        let output_tokens = i64::try_from(output_tokens).unwrap_or(i64::MAX);
+        let cost_usd = if cost_usd.is_finite() && cost_usd > 0.0 {
+            cost_usd
+        } else {
+            0.0
+        };
         sqlx::query(
             "INSERT INTO usage (ts, agent, model, input_tokens, output_tokens, cost_usd) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(ts)
         .bind(agent)
         .bind(model)
-        .bind(input_tokens as i64)
-        .bind(output_tokens as i64)
+        .bind(input_tokens)
+        .bind(output_tokens)
         .bind(cost_usd)
         .execute(&self.pool)
         .await?;
@@ -784,10 +804,14 @@ impl Store {
     }
 
     pub async fn usage_summary(&self) -> Result<UsageSummary> {
+        // Use TOTAL() (float sum) instead of SUM() for token columns: SQLite
+        // raises "integer overflow" as soon as two large u64 rows push the
+        // signed 64-bit SUM past i64::MAX. The widened value is converted back
+        // with saturation below.
         let rows = sqlx::query(
             "SELECT agent, model, COUNT(*) AS requests,
-                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(TOTAL(input_tokens), 0.0) AS input_tokens,
+                    COALESCE(TOTAL(output_tokens), 0.0) AS output_tokens,
                     COALESCE(SUM(cost_usd), 0.0) AS cost_usd
              FROM usage GROUP BY agent, model ORDER BY requests DESC",
         )
@@ -795,10 +819,15 @@ impl Store {
         .await?;
         let mut summary = UsageSummary::default();
         for r in rows {
-            let input_tokens = r.get::<i64, _>("input_tokens").max(0) as u64;
-            let output_tokens = r.get::<i64, _>("output_tokens").max(0) as u64;
+            let input_tokens = nonneg_u64(r.get::<f64, _>("input_tokens"));
+            let output_tokens = nonneg_u64(r.get::<f64, _>("output_tokens"));
             let requests = r.get::<i64, _>("requests").max(0) as u64;
-            let cost_usd = r.get::<f64, _>("cost_usd");
+            let raw_cost = r.get::<f64, _>("cost_usd");
+            let cost_usd = if raw_cost.is_finite() && raw_cost > 0.0 {
+                raw_cost
+            } else {
+                0.0
+            };
             summary.rows.push(UsageRowView {
                 agent: r.get("agent"),
                 model: r.get("model"),
@@ -807,12 +836,17 @@ impl Store {
                 output_tokens,
                 cost_usd,
             });
-            summary.total_requests += requests;
-            summary.input_tokens += input_tokens;
-            summary.output_tokens += output_tokens;
-            summary.cost_usd += cost_usd;
+            summary.total_requests = summary.total_requests.saturating_add(requests);
+            summary.input_tokens = summary.input_tokens.saturating_add(input_tokens);
+            summary.output_tokens = summary.output_tokens.saturating_add(output_tokens);
+            if cost_usd.is_finite() {
+                summary.cost_usd += cost_usd;
+                if !summary.cost_usd.is_finite() {
+                    summary.cost_usd = f64::MAX;
+                }
+            }
         }
-        summary.total_tokens = summary.input_tokens + summary.output_tokens;
+        summary.total_tokens = summary.input_tokens.saturating_add(summary.output_tokens);
         Ok(summary)
     }
 
@@ -1092,6 +1126,31 @@ mod tests {
         };
         store.append_event(&ok_env).await.unwrap();
         assert_eq!(store.get_session("s-big").await.unwrap().unwrap().last_seq, i64::MAX as u64);
+    }
+
+    #[tokio::test]
+    async fn usage_storage_clamps_overflow_and_sanitizes_cost() {
+        let store = Store::open_in_memory().await.unwrap();
+        store
+            .add_usage("2027-01-01T00:00:00Z", "codex", Some("gpt-5"), u64::MAX, u64::MAX, -1.5)
+            .await
+            .unwrap();
+        store
+            .add_usage("2027-01-01T00:00:01Z", "codex", Some("gpt-5"), 7, 3, f64::NAN)
+            .await
+            .unwrap();
+        let summary = store.usage_summary().await.unwrap();
+        let row = summary
+            .rows
+            .iter()
+            .find(|r| r.agent == "codex")
+            .expect("usage row");
+        assert_eq!(row.requests, 2);
+        assert!(row.input_tokens >= i64::MAX as u64, "input={}", row.input_tokens);
+        assert!(row.output_tokens >= i64::MAX as u64, "output={}", row.output_tokens);
+        assert_eq!(row.cost_usd, 0.0);
+        assert!(summary.total_tokens >= summary.input_tokens);
+        assert!(summary.total_tokens >= summary.output_tokens);
     }
 
     #[tokio::test]

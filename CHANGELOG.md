@@ -2,6 +2,12 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.17.0] - 2027-01-01
+
+### Fixed
+- 用量写入 `add_usage` 将超过 `i64::MAX` 的输入/输出 token 数钳制到 `i64::MAX`，拒绝负值与 NaN/Infinity 费用记 0；`usage_summary` 对旧数据同样清洗非有限费用并用饱和加法汇总，修复溢出成负数后被清零、负费用污染统计及总计溢出风险；新增回归测试。
+- `StatusWriter::persist_event` 仅在事件成功写入 SQLite 后才推进 `last_seq` 并广播，写入失败返回 `None` 不发送未持久化事件；`TurnCompleted` 改为持久化成功后再切换 idle 状态，避免游标跳号与客户端收到 DB 中不存在的缺口事件；新增序列耗尽回归测试。
+
 ## [0.16.0] - 2026-12-30
 
 ### Fixed

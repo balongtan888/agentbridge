@@ -405,26 +405,31 @@ impl StatusWriter {
     /// Lets a multi-event transition (TurnCompleted + StatusChanged) be
     /// persisted and reflected on the session row before subscribers can see
     /// the first event.
-    async fn persist_event(&mut self, event: SessionEvent) -> EventEnvelope {
-        self.row.last_seq += 1;
+    async fn persist_event(&mut self, event: SessionEvent) -> Option<EventEnvelope> {
+        let Some(next_seq) = self.row.last_seq.checked_add(1) else {
+            tracing::error!(target: "agentbridge::session", "event sequence exhausted for session {}", self.row.id);
+            return None;
+        };
         let ts = now_iso();
-        self.row.updated_at = ts.clone();
         let env = EventEnvelope {
             session_id: self.row.id.clone(),
-            seq: self.row.last_seq,
-            ts,
+            seq: next_seq,
+            ts: ts.clone(),
             event,
         };
         if let Err(e) = self.inner.store.append_event(&env).await {
             tracing::error!(target: "agentbridge::session", "failed to persist event: {e}");
+            return None;
         }
-        env
+        self.row.last_seq = next_seq;
+        self.row.updated_at = ts;
+        Some(env)
     }
 
-    async fn publish(&mut self, event: SessionEvent) -> EventEnvelope {
-        let env = self.persist_event(event).await;
+    async fn publish(&mut self, event: SessionEvent) -> Option<EventEnvelope> {
+        let env = self.persist_event(event).await?;
         let _ = self.inner.event_tx.send(env.clone());
-        env
+        Some(env)
     }
 
     /// Change status: persist, emit a StatusChanged event and broadcast the session view.
@@ -520,26 +525,31 @@ async fn run_supervisor(
                                 if writer.row.status != SessionStatus::Idle
                                     || writer.row.error.is_some()
                                 {
-                                    writer.row.status = SessionStatus::Idle;
-                                    writer.row.error = None;
                                     // Persist both events and the idle row before
                                     // broadcasting TurnCompleted. Otherwise a
                                     // client that reads the session immediately
                                     // on TurnCompleted can still see `running`
                                     // until the following StatusChanged lands.
-                                    let turn_env = writer.persist_event(ev).await;
-                                    let status_env = writer
-                                        .persist_event(SessionEvent::StatusChanged {
-                                            status: SessionStatus::Idle,
-                                        })
-                                        .await;
-                                    let _ = writer.inner.store.save_session(&writer.row).await;
-                                    let _ = writer.inner.event_tx.send(turn_env);
-                                    let _ = writer.inner.event_tx.send(status_env);
-                                    let _ = writer
-                                        .inner
-                                        .session_tx
-                                        .send(writer.row.to_view(true));
+                                    // If persistence fails, do not advance the
+                                    // cursor or broadcast an unpersisted event.
+                                    if let Some(turn_env) = writer.persist_event(ev).await {
+                                        writer.row.status = SessionStatus::Idle;
+                                        writer.row.error = None;
+                                        let status_env = writer
+                                            .persist_event(SessionEvent::StatusChanged {
+                                                status: SessionStatus::Idle,
+                                            })
+                                            .await;
+                                        let _ = writer.inner.store.save_session(&writer.row).await;
+                                        let _ = writer.inner.event_tx.send(turn_env);
+                                        if let Some(status_env) = status_env {
+                                            let _ = writer.inner.event_tx.send(status_env);
+                                        }
+                                        let _ = writer
+                                            .inner
+                                            .session_tx
+                                            .send(writer.row.to_view(true));
+                                    }
                                 } else {
                                     writer.publish(ev).await;
                                 }
@@ -573,4 +583,53 @@ async fn run_supervisor(
 
     tracing::debug!(target: "agentbridge::session", "supervisor exiting for {session_id}");
     inner.live.write().await.remove(&session_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn test_row(id: &str, last_seq: u64) -> SessionRow {
+        SessionRow {
+            id: id.into(),
+            title: "t".into(),
+            agent: "codex".into(),
+            agent_name: "Codex".into(),
+            cwd: "/tmp".into(),
+            project_id: None,
+            model: None,
+            status: SessionStatus::Idle,
+            external_id: None,
+            last_seq,
+            error: None,
+            created_at: now_iso(),
+            updated_at: now_iso(),
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_event_persistence_keeps_cursor_unchanged_and_is_not_broadcast() {
+        let store = Arc::new(Store::open_in_memory().await.unwrap());
+        let row = test_row("s-overflow", i64::MAX as u64);
+        store.insert_session(&row).await.unwrap();
+        let (event_tx, mut event_rx) = broadcast::channel(16);
+        let (session_tx, _) = broadcast::channel(16);
+        let inner = Arc::new(Inner {
+            store: store.clone(),
+            adapters: Arc::new(AdapterRegistry::new()),
+            live: RwLock::new(HashMap::new()),
+            event_tx,
+            session_tx,
+        });
+        let mut writer = StatusWriter { inner, row };
+
+        let persisted = writer
+            .publish(SessionEvent::UserMessage { text: "hello".into() })
+            .await;
+        assert!(persisted.is_none(), "overflowing seq must not be persisted");
+        assert_eq!(writer.row.last_seq, i64::MAX as u64);
+        assert!(store.list_events("s-overflow", 0, 10).await.unwrap().is_empty());
+        assert!(event_rx.try_recv().is_err(), "failed event must not be broadcast");
+    }
 }
