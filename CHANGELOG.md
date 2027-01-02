@@ -2,6 +2,11 @@
 
 本文件格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.18.0] - 2027-01-02
+
+### Added
+- 会话列表支持检索、状态筛选与数量限制：`Store::list_sessions_filtered` 与 `SessionManager::list_sessions_filtered` 使用 SQLite `instr/lower` 对 title、agent、agent_name、cwd 做大小写不敏感的字面子串匹配（`%`、`_` 不作通配符），并支持 status 过滤与 1..=1000 的 limit 夹紧；REST `GET /api/v1/sessions?q=&status=&limit=` 接入该能力；新增存储回归测试。
+
 ## [0.17.0] - 2027-01-01
 
 ### Fixed

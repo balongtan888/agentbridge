@@ -115,6 +115,21 @@ impl SessionManager {
         Ok(rows.iter().map(|r| r.to_view(live.contains_key(&r.id))).collect())
     }
 
+    pub async fn list_sessions_filtered(
+        &self,
+        query: Option<&str>,
+        status: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<SessionView>, SessionError> {
+        let rows = self
+            .inner
+            .store
+            .list_sessions_filtered(query, status, limit)
+            .await?;
+        let live = self.inner.live.read().await;
+        Ok(rows.iter().map(|r| r.to_view(live.contains_key(&r.id))).collect())
+    }
+
     pub async fn get_session(&self, id: &str) -> Result<SessionView, SessionError> {
         let row = self
             .inner

@@ -29,6 +29,13 @@ pub struct PathQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SessionListQuery {
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AuditQuery {
     pub limit: Option<u32>,
 }
@@ -215,8 +222,19 @@ pub async fn delete_project(
 pub async fn list_sessions(
     State(state): State<SharedState>,
     _auth: AuthDevice,
+    Query(query): Query<SessionListQuery>,
 ) -> Result<Json<Vec<SessionView>>, ApiError> {
-    Ok(Json(state.core.sessions.list_sessions().await?))
+    Ok(Json(
+        state
+            .core
+            .sessions
+            .list_sessions_filtered(
+                query.q.as_deref(),
+                query.status.as_deref(),
+                query.limit,
+            )
+            .await?,
+    ))
 }
 
 pub async fn create_session(

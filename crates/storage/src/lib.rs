@@ -605,6 +605,36 @@ impl Store {
         Ok(rows.iter().map(Self::session_from_row).collect())
     }
 
+    /// List sessions with optional case-insensitive text search (title/agent/agent_name/cwd),
+    /// optional status filter, and an optional result limit (clamped to 1..=1000).
+    pub async fn list_sessions_filtered(
+        &self,
+        query: Option<&str>,
+        status: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<SessionRow>> {
+        let query = query.map(str::trim).filter(|s| !s.is_empty());
+        let status = status.map(str::trim).filter(|s| !s.is_empty());
+        let limit: i64 = limit
+            .map(|l| i64::from(l.clamp(1, 1000)))
+            .unwrap_or(-1);
+        let rows = sqlx::query(
+            "SELECT * FROM sessions WHERE \
+             (?1 IS NULL OR instr(lower(title), lower(?1)) > 0 \
+                OR instr(lower(agent), lower(?1)) > 0 \
+                OR instr(lower(agent_name), lower(?1)) > 0 \
+                OR instr(lower(cwd), lower(?1)) > 0) \
+             AND (?2 IS NULL OR status = ?2) \
+             ORDER BY updated_at DESC LIMIT ?3",
+        )
+        .bind(query)
+        .bind(status)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(Self::session_from_row).collect())
+    }
+
     pub async fn delete_session(&self, id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM events WHERE session_id = ?")
@@ -1251,5 +1281,82 @@ mod tests {
         assert_eq!(store.list_audit(10).await.unwrap()[0].action, "test.action");
         store.set_setting("k", "v").await.unwrap();
         assert_eq!(store.get_setting("k").await.unwrap().as_deref(), Some("v"));
+    }
+
+    #[tokio::test]
+    async fn session_search_status_filter_and_limit() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut s1 = SessionRow {
+            id: "s-search-1".into(),
+            title: "Build Rust Report".into(),
+            agent: "codex".into(),
+            agent_name: "Codex".into(),
+            cwd: "/work/Alpha".into(),
+            project_id: None,
+            model: None,
+            status: SessionStatus::Idle,
+            external_id: None,
+            last_seq: 0,
+            error: None,
+            created_at: "2027-01-02T00:00:00Z".into(),
+            updated_at: "2027-01-02T00:00:03Z".into(),
+        };
+        store.insert_session(&s1).await.unwrap();
+        let mut s2 = s1.clone();
+        s2.id = "s-search-2".into();
+        s2.title = "Deploy beta".into();
+        s2.agent = "claude".into();
+        s2.agent_name = "Claude Code".into();
+        s2.cwd = "/srv/Beta".into();
+        s2.status = SessionStatus::Running;
+        s2.updated_at = "2027-01-02T00:00:01Z".into();
+        store.insert_session(&s2).await.unwrap();
+        s1.id = "s-search-3".into();
+        s1.title = "Literal %_ marker".into();
+        s1.cwd = "/tmp".into();
+        s1.updated_at = "2027-01-02T00:00:02Z".into();
+        store.insert_session(&s1).await.unwrap();
+
+        let by_cwd = store
+            .list_sessions_filtered(Some("ALPHA"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(by_cwd.len(), 1);
+        assert_eq!(by_cwd[0].id, "s-search-1");
+
+        let by_agent = store
+            .list_sessions_filtered(Some("claude code"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(by_agent.len(), 1);
+        assert_eq!(by_agent[0].id, "s-search-2");
+
+        let running = store
+            .list_sessions_filtered(None, Some("running"), None)
+            .await
+            .unwrap();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].id, "s-search-2");
+
+        let literal = store
+            .list_sessions_filtered(Some("%_"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(literal.len(), 1);
+        assert_eq!(literal[0].id, "s-search-3");
+
+        let limited = store
+            .list_sessions_filtered(None, None, Some(2))
+            .await
+            .unwrap();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].id, "s-search-1");
+        assert_eq!(limited[1].id, "s-search-3");
+
+        let all = store
+            .list_sessions_filtered(Some("   "), Some(" "), None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
     }
 }
